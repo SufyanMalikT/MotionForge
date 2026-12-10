@@ -1,3 +1,4 @@
+import { frameToSeconds, secondsToFrame } from '../engine/animation/time'
 import type {
   LayerAppearance,
   LayerItem,
@@ -27,9 +28,12 @@ export type WorkspaceAction =
   | { type: 'UPDATE_LAYER_APPEARANCE'; layerId: string; patch: Partial<LayerAppearance> }
   | { type: 'UPDATE_LAYER_TYPOGRAPHY'; layerId: string; patch: Partial<LayerTypography> }
   | { type: 'SET_CURRENT_FRAME'; frame: number }
+  | { type: 'SET_CURRENT_TIME'; time: number }
+  | { type: 'SYNC_PLAYBACK'; time: number; isPlaying: boolean }
   | { type: 'TICK_PLAYHEAD' }
   | { type: 'STEP_FRAME'; delta: number }
   | { type: 'TOGGLE_PLAYING' }
+  | { type: 'STOP_PLAYBACK' }
   | { type: 'SET_PLAYING'; isPlaying: boolean }
   | { type: 'SET_TIMELINE_ZOOM'; zoom: number }
   | { type: 'SET_VIEWPORT_ZOOM'; zoom: number | 'fit' }
@@ -75,8 +79,23 @@ function clampFrame(frame: number, durationFrames: number): number {
   return Math.max(0, Math.min(durationFrames, Math.round(frame)))
 }
 
+function getSceneDurationSeconds(scene: SceneItem): number {
+  return frameToSeconds(scene.durationFrames, Math.max(1, scene.fps))
+}
+
+function clampTime(time: number, durationSeconds: number): number {
+  if (!Number.isFinite(time) || time <= 0) {
+    return 0
+  }
+  if (time >= durationSeconds) {
+    return durationSeconds
+  }
+  return time
+}
+
 export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): WorkspaceState {
   const activeScene = getActiveScene(state)
+  const safeFps = Math.max(1, activeScene.fps)
 
   switch (action.type) {
     case 'SELECT_SCENE': {
@@ -93,6 +112,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         ...state,
         activeSceneId: nextScene.id,
         selectedLayerId: firstEditableLayer ? firstEditableLayer.id : null,
+        currentTime: 0,
         currentFrame: 0,
         isPlaying: false,
       }
@@ -204,20 +224,52 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       }
     }
 
-    case 'SET_CURRENT_FRAME':
+    case 'SET_CURRENT_FRAME': {
+      const nextFrame = clampFrame(action.frame, activeScene.durationFrames)
       return {
         ...state,
-        currentFrame: clampFrame(action.frame, activeScene.durationFrames),
+        currentFrame: nextFrame,
+        currentTime: frameToSeconds(nextFrame, safeFps),
       }
+    }
+
+    case 'SET_CURRENT_TIME': {
+      const clampedTime = clampTime(action.time, getSceneDurationSeconds(activeScene))
+      return {
+        ...state,
+        currentTime: clampedTime,
+        currentFrame: secondsToFrame(clampedTime, safeFps, 'round'),
+      }
+    }
+
+    case 'SYNC_PLAYBACK': {
+      const clampedTime = clampTime(action.time, getSceneDurationSeconds(activeScene))
+      const nextFrame = secondsToFrame(clampedTime, safeFps, 'round')
+      if (
+        Math.abs(state.currentTime - clampedTime) < 1e-10 &&
+        state.currentFrame === nextFrame &&
+        state.isPlaying === action.isPlaying
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        currentTime: clampedTime,
+        currentFrame: nextFrame,
+        isPlaying: action.isPlaying,
+      }
+    }
 
     case 'TICK_PLAYHEAD': {
       if (!state.isPlaying) {
         return state
       }
       const nextFrame = state.currentFrame + 1
+      const resolvedFrame = nextFrame > activeScene.durationFrames ? 0 : nextFrame
       return {
         ...state,
-        currentFrame: nextFrame > activeScene.durationFrames ? 0 : nextFrame,
+        currentFrame: resolvedFrame,
+        currentTime: frameToSeconds(resolvedFrame, safeFps),
       }
     }
 
@@ -227,17 +279,30 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         ...state,
         isPlaying: false,
         currentFrame: nextFrame,
+        currentTime: frameToSeconds(nextFrame, safeFps),
       }
     }
 
     case 'TOGGLE_PLAYING': {
-      const resetToStart = !state.isPlaying && state.currentFrame >= activeScene.durationFrames
+      const sceneDuration = getSceneDurationSeconds(activeScene)
+      const resetToStart =
+        !state.isPlaying &&
+        (state.currentFrame >= activeScene.durationFrames || state.currentTime >= sceneDuration)
       return {
         ...state,
         isPlaying: !state.isPlaying,
         currentFrame: resetToStart ? 0 : state.currentFrame,
+        currentTime: resetToStart ? 0 : state.currentTime,
       }
     }
+
+    case 'STOP_PLAYBACK':
+      return {
+        ...state,
+        isPlaying: false,
+        currentFrame: 0,
+        currentTime: 0,
+      }
 
     case 'SET_PLAYING':
       return {

@@ -3,10 +3,13 @@ import {
   useContext,
   useEffect,
   useReducer,
+  useRef,
   useState,
   type Dispatch,
   type ReactNode,
 } from 'react'
+import { frameToSeconds } from '../engine/animation/time'
+import { PlaybackController } from '../engine/playback/playbackController'
 import { getDesktopRuntimeInfo, type RuntimeEnvironmentInfo } from '../services/desktopBridge'
 import type { LayerItem, SceneItem, WorkspaceState } from '../types/workspace'
 import { initialWorkspaceState } from './initialWorkspaceState'
@@ -32,6 +35,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const activeScene = getActiveScene(state)
   const selectedLayer = findLayerById(activeScene.layers, state.selectedLayerId)
+  const safeFps = Math.max(1, activeScene.fps)
+  const sceneDurationSeconds = frameToSeconds(activeScene.durationFrames, safeFps)
+
+  const controllerRef = useRef<PlaybackController | null>(null)
+  const prevSceneIdRef = useRef<string>(activeScene.id)
 
   useEffect(() => {
     let active = true
@@ -46,19 +54,70 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    if (!state.isPlaying) {
+    const controller = new PlaybackController({
+      duration: sceneDurationSeconds,
+      fps: safeFps,
+      initialTime: state.currentTime,
+      onUpdate: (snapshot) => {
+        dispatch({
+          type: 'SYNC_PLAYBACK',
+          time: snapshot.currentTime,
+          isPlaying: snapshot.isPlaying,
+        })
+      },
+    })
+    controllerRef.current = controller
+    prevSceneIdRef.current = activeScene.id
+
+    return () => {
+      controller.dispose()
+      controllerRef.current = null
+    }
+    // Mount-only lifecycle for the playback controller instance; scene/playback updates sync below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const controller = controllerRef.current
+    if (!controller) {
       return
     }
 
-    const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, activeScene.fps)))
-    const timer = window.setInterval(() => {
-      dispatch({ type: 'TICK_PLAYHEAD' })
-    }, intervalMs)
-
-    return () => {
-      window.clearInterval(timer)
+    const sceneChanged = prevSceneIdRef.current !== activeScene.id
+    if (sceneChanged) {
+      prevSceneIdRef.current = activeScene.id
+      controller.configure({
+        duration: sceneDurationSeconds,
+        fps: safeFps,
+        time: state.currentTime,
+        stop: true,
+      })
+    } else {
+      controller.configure({
+        duration: sceneDurationSeconds,
+        fps: safeFps,
+      })
     }
-  }, [state.isPlaying, activeScene.id, activeScene.fps])
+
+    if (!state.isPlaying && controller.getSnapshot().isPlaying) {
+      controller.pause()
+    }
+
+    const currentSnapshot = controller.getSnapshot()
+    if (Math.abs(state.currentTime - currentSnapshot.currentTime) > 1e-7) {
+      controller.seek(state.currentTime)
+    }
+
+    if (state.isPlaying && !controller.getSnapshot().isPlaying) {
+      controller.play()
+    }
+  }, [
+    state.isPlaying,
+    state.currentTime,
+    activeScene.id,
+    safeFps,
+    sceneDurationSeconds,
+  ])
 
   return (
     <WorkspaceContext.Provider

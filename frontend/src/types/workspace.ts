@@ -1,3 +1,9 @@
+import type {
+  AnimationGeometryProperties,
+  AnimationObjectType,
+  PropertyTrackMap,
+} from './animation'
+
 export type LayerKind = 'backdrop' | 'text' | 'shape' | 'group'
 
 export type TextAlign = 'left' | 'center' | 'right'
@@ -57,6 +63,9 @@ export interface LayerItem {
   typography?: LayerTypography
   keyframeTracks: KeyframeTrack[]
   children?: LayerItem[]
+  animationObjectType?: AnimationObjectType
+  geometry?: AnimationGeometryProperties
+  animatedProperties?: PropertyTrackMap
 }
 
 export interface SceneItem {
@@ -66,6 +75,7 @@ export interface SceneItem {
   fps: number
   width: number
   height: number
+  background?: string
   layers: LayerItem[]
 }
 
@@ -73,6 +83,7 @@ export interface WorkspaceState {
   scenes: SceneItem[]
   activeSceneId: string
   selectedLayerId: string | null
+  currentTime: number
   currentFrame: number
   isPlaying: boolean
   timelineZoom: number

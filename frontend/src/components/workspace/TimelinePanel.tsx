@@ -15,6 +15,7 @@ import {
   SkipForwardIcon,
   StepBackIcon,
   StepForwardIcon,
+  StopIcon,
 } from './Icons'
 
 type TimelineRow =
@@ -28,7 +29,7 @@ export function TimelinePanel() {
 
   const pixelsPerFrame = 6 * state.timelineZoom
   const totalTimelineWidth = Math.max(640, activeScene.durationFrames * pixelsPerFrame + 48)
-  const playheadLeftPx = state.currentFrame * pixelsPerFrame
+  const playheadLeftPx = state.currentTime * Math.max(1, activeScene.fps) * pixelsPerFrame
 
   const updateFrameFromClientX = (clientX: number) => {
     const ruler = rulerRef.current
@@ -147,6 +148,15 @@ export function TimelinePanel() {
             <button
               type="button"
               className="tiny-icon-btn"
+              aria-label="Stop"
+              title="Stop playback and reset to start"
+              onClick={() => dispatch({ type: 'STOP_PLAYBACK' })}
+            >
+              <StopIcon size={13} />
+            </button>
+            <button
+              type="button"
+              className="tiny-icon-btn"
               aria-label="Step forward 1 frame"
               onClick={() => dispatch({ type: 'STEP_FRAME', delta: 1 })}
             >
@@ -169,7 +179,9 @@ export function TimelinePanel() {
             {formatTimecode(state.currentFrame, activeScene.fps)}
           </span>
           <span className="timeline-frame-meta tabular-nums">
-            Frame {state.currentFrame} / {activeScene.durationFrames} · {activeScene.fps} fps
+            Frame {state.currentFrame} / {activeScene.durationFrames} ·{' '}
+            {state.currentTime.toFixed(2)}s / {(activeScene.durationFrames / activeScene.fps).toFixed(1)}s ·{' '}
+            {activeScene.fps} fps
           </span>
         </div>
 

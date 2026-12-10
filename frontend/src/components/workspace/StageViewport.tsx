@@ -1,12 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
-import {
-  flattenLayersInOrder,
-  getEffectiveLayerOpacity,
-  isLayerEffectivelyLocked,
-  isLayerEffectivelyVisible,
-} from '../../state/layerTree'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { evaluateSceneAtTime } from '../../engine/animation/evaluateAnimation'
+import { workspaceSceneToAnimationScene } from '../../engine/animation/workspaceAdapter'
+import { flattenLayersInOrder } from '../../state/layerTree'
 import { useWorkspace } from '../../state/workspaceContext'
-import type { LayerItem } from '../../types/workspace'
+import { AnimationSvgRenderer } from '../animation/AnimationSvgRenderer'
 import { FitViewIcon, GridIcon, SafeGuidesIcon } from './Icons'
 
 const ZOOM_OPTIONS: Array<{ value: string; label: string }> = [
@@ -20,7 +17,7 @@ const ZOOM_OPTIONS: Array<{ value: string; label: string }> = [
 ]
 
 export function StageViewport() {
-  const { state, dispatch, activeScene, selectedLayer } = useWorkspace()
+  const { state, dispatch, activeScene } = useWorkspace()
   const canvasHostRef = useRef<HTMLDivElement>(null)
   const [fitScale, setFitScale] = useState(0.45)
 
@@ -58,270 +55,25 @@ export function StageViewport() {
   const frameWidth = activeScene.width * effectiveScale
   const frameHeight = activeScene.height * effectiveScale
 
-  const orderedLayers = flattenLayersInOrder(activeScene.layers)
+  const animationScene = useMemo(
+    () => workspaceSceneToAnimationScene(activeScene),
+    [activeScene],
+  )
 
-  const getLayerTransformAttr = (layer: LayerItem) => {
-    const sx = layer.transform.scaleX / 100
-    const sy = layer.transform.scaleY / 100
-    return `translate(${layer.transform.x} ${layer.transform.y}) rotate(${layer.transform.rotation}) scale(${sx} ${sy})`
-  }
+  const evaluatedScene = useMemo(
+    () => evaluateSceneAtTime(animationScene, state.currentTime),
+    [animationScene, state.currentTime],
+  )
 
-  const renderLayerGraphic = (layer: LayerItem) => {
-    if (!isLayerEffectivelyVisible(activeScene.layers, layer.id)) {
-      return null
+  const backdropObjectIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const layer of flattenLayersInOrder(activeScene.layers)) {
+      if (layer.kind === 'backdrop') {
+        ids.add(layer.id)
+      }
     }
-
-    const opacity = getEffectiveLayerOpacity(activeScene.layers, layer.id)
-
-    if (layer.kind === 'backdrop') {
-      return (
-        <g key={layer.id} opacity={opacity}>
-          <rect
-            x={0}
-            y={0}
-            width={activeScene.width}
-            height={activeScene.height}
-            fill={layer.appearance.fillColor}
-          />
-          <rect
-            x={0}
-            y={0}
-            width={activeScene.width}
-            height={activeScene.height}
-            fill="url(#mf-stage-glow)"
-          />
-        </g>
-      )
-    }
-
-    if (layer.id === 'layer-shape-primary' || layer.id === 'lt-card') {
-      const rectW = layer.id === 'lt-card' ? 680 : 320
-      const rectH = layer.id === 'lt-card' ? 300 : 180
-      const rx = layer.appearance.cornerRadius ?? 16
-      return (
-        <g
-          key={layer.id}
-          transform={getLayerTransformAttr(layer)}
-          opacity={opacity}
-          style={{ cursor: 'pointer' }}
-          onClick={(event) => {
-            event.stopPropagation()
-            dispatch({ type: 'SELECT_LAYER', layerId: layer.id })
-          }}
-        >
-          <rect
-            x={-rectW / 2}
-            y={-rectH / 2}
-            width={rectW}
-            height={rectH}
-            rx={rx}
-            fill={layer.appearance.fillColor}
-            stroke={layer.appearance.strokeColor}
-            strokeWidth={layer.appearance.strokeWidth}
-          />
-          {layer.id === 'layer-shape-primary' && (
-            <>
-              <polygon
-                points="0,-54 48,28 -48,28"
-                fill="none"
-                stroke={layer.appearance.strokeColor}
-                strokeWidth={Math.max(1.5, layer.appearance.strokeWidth)}
-                opacity={0.75}
-              />
-              <circle cx={0} cy={-4} r={14} fill={layer.appearance.strokeColor} opacity={0.85} />
-            </>
-          )}
-        </g>
-      )
-    }
-
-    if (layer.id === 'layer-decor-group') {
-      return (
-        <g
-          key={layer.id}
-          transform={getLayerTransformAttr(layer)}
-          opacity={opacity}
-          style={{ cursor: 'pointer' }}
-          onClick={(event) => {
-            event.stopPropagation()
-            dispatch({ type: 'SELECT_LAYER', layerId: layer.id })
-          }}
-        >
-          <path
-            d="M -780 -420 H -720 M -780 -420 V -360 M 780 -420 H 720 M 780 -420 V -360 M -780 420 H -720 M -780 420 V 360 M 780 420 H 720 M 780 420 V 360"
-            fill="none"
-            stroke={layer.appearance.strokeColor}
-            strokeWidth={Math.max(1, layer.appearance.strokeWidth)}
-            strokeLinecap="round"
-          />
-        </g>
-      )
-    }
-
-    if (layer.id === 'layer-decor-orbit') {
-      return (
-        <g
-          key={layer.id}
-          transform={getLayerTransformAttr(layer)}
-          opacity={opacity}
-          style={{ cursor: 'pointer' }}
-          onClick={(event) => {
-            event.stopPropagation()
-            dispatch({ type: 'SELECT_LAYER', layerId: layer.id })
-          }}
-        >
-          <ellipse
-            cx={0}
-            cy={0}
-            rx={290}
-            ry={110}
-            fill={layer.appearance.fillColor === 'none' ? 'none' : layer.appearance.fillColor}
-            stroke={layer.appearance.strokeColor}
-            strokeWidth={Math.max(1, layer.appearance.strokeWidth)}
-            strokeDasharray="10 8"
-          />
-        </g>
-      )
-    }
-
-    if (layer.id === 'layer-decor-accent') {
-      return (
-        <g
-          key={layer.id}
-          transform={getLayerTransformAttr(layer)}
-          opacity={opacity}
-          style={{ cursor: 'pointer' }}
-          onClick={(event) => {
-            event.stopPropagation()
-            dispatch({ type: 'SELECT_LAYER', layerId: layer.id })
-          }}
-        >
-          <rect
-            x={-180}
-            y={-2}
-            width={360}
-            height={4}
-            rx={layer.appearance.cornerRadius ?? 2}
-            fill={layer.appearance.fillColor}
-            stroke={layer.appearance.strokeColor}
-            strokeWidth={layer.appearance.strokeWidth}
-          />
-        </g>
-      )
-    }
-
-    if (layer.kind === 'text' && layer.typography) {
-      const textAnchor =
-        layer.typography.align === 'left'
-          ? 'start'
-          : layer.typography.align === 'right'
-            ? 'end'
-            : 'middle'
-
-      return (
-        <g
-          key={layer.id}
-          transform={getLayerTransformAttr(layer)}
-          opacity={opacity}
-          style={{ cursor: 'pointer' }}
-          onClick={(event) => {
-            event.stopPropagation()
-            dispatch({ type: 'SELECT_LAYER', layerId: layer.id })
-          }}
-        >
-          <text
-            x={0}
-            y={0}
-            textAnchor={textAnchor}
-            dominantBaseline="central"
-            fill={layer.appearance.fillColor}
-            stroke={layer.appearance.strokeWidth > 0 ? layer.appearance.strokeColor : 'none'}
-            strokeWidth={layer.appearance.strokeWidth}
-            fontFamily={layer.typography.fontFamily}
-            fontSize={layer.typography.fontSize}
-            fontWeight={layer.typography.fontWeight}
-            letterSpacing={layer.typography.letterSpacing}
-          >
-            {layer.typography.content}
-          </text>
-        </g>
-      )
-    }
-
-    return null
-  }
-
-  const renderSelectionBox = () => {
-    if (
-      !selectedLayer ||
-      !isLayerEffectivelyVisible(activeScene.layers, selectedLayer.id) ||
-      selectedLayer.kind === 'backdrop'
-    ) {
-      return null
-    }
-    const selectionLocked = isLayerEffectivelyLocked(activeScene.layers, selectedLayer.id)
-
-    let boxW = 360
-    let boxH = 140
-    if (selectedLayer.kind === 'text' && selectedLayer.typography) {
-      boxW = Math.max(220, selectedLayer.typography.content.length * (selectedLayer.typography.fontSize * 0.56))
-      boxH = selectedLayer.typography.fontSize * 1.4
-    } else if (selectedLayer.id === 'layer-decor-group') {
-      boxW = 1580
-      boxH = 860
-    } else if (selectedLayer.id === 'layer-decor-orbit') {
-      boxW = 590
-      boxH = 230
-    } else if (selectedLayer.id === 'layer-decor-accent') {
-      boxW = 380
-      boxH = 28
-    } else if (selectedLayer.id === 'lt-card') {
-      boxW = 680
-      boxH = 300
-    }
-
-    const offsetX =
-      selectedLayer.kind === 'text' && selectedLayer.typography?.align === 'left'
-        ? 0
-        : selectedLayer.kind === 'text' && selectedLayer.typography?.align === 'right'
-          ? -boxW
-          : -boxW / 2
-
-    return (
-      <g transform={getLayerTransformAttr(selectedLayer)} pointerEvents="none">
-        <rect
-          x={offsetX}
-          y={-boxH / 2}
-          width={boxW}
-          height={boxH}
-          fill="none"
-          stroke={selectionLocked ? '#8b95a7' : '#6992f5'}
-          strokeWidth={2 / effectiveScale}
-          strokeDasharray={`${6 / effectiveScale} ${4 / effectiveScale}`}
-        />
-        {[
-          [offsetX, -boxH / 2],
-          [offsetX + boxW, -boxH / 2],
-          [offsetX, boxH / 2],
-          [offsetX + boxW, boxH / 2],
-        ].map(([cx, cy], index) => {
-          const handleSize = 8 / effectiveScale
-          return (
-            <rect
-              key={index}
-              x={cx - handleSize / 2}
-              y={cy - handleSize / 2}
-              width={handleSize}
-              height={handleSize}
-              fill="#eef2fb"
-              stroke={selectionLocked ? '#8b95a7' : '#6992f5'}
-              strokeWidth={1.5 / effectiveScale}
-            />
-          )
-        })}
-      </g>
-    )
-  }
+    return ids
+  }, [activeScene.layers])
 
   return (
     <section className="stage-viewport" aria-label="Composition Viewport">
@@ -399,84 +151,19 @@ export function StageViewport() {
             height: `${frameHeight}px`,
           }}
         >
-          <svg
-            className="composition-svg"
-            viewBox={`0 0 ${activeScene.width} ${activeScene.height}`}
-            preserveAspectRatio="xMidYMid meet"
-            role="img"
-            aria-label={`${activeScene.name} composition preview`}
-          >
-            <defs>
-              <radialGradient id="mf-stage-glow" cx="50%" cy="42%" r="60%">
-                <stop offset="0%" stopColor="#253452" stopOpacity="0.48" />
-                <stop offset="100%" stopColor="#0f131b" stopOpacity="0" />
-              </radialGradient>
-              <pattern id="mf-grid-pattern" width="120" height="120" patternUnits="userSpaceOnUse">
-                <path d="M 120 0 L 0 0 0 120" fill="none" stroke="#ffffff" strokeOpacity="0.05" strokeWidth="1" />
-              </pattern>
-            </defs>
-
-            {orderedLayers.map((layer) => renderLayerGraphic(layer))}
-
-            {state.showGrid && (
-              <g pointerEvents="none">
-                <rect
-                  x={0}
-                  y={0}
-                  width={activeScene.width}
-                  height={activeScene.height}
-                  fill="url(#mf-grid-pattern)"
-                />
-                <line
-                  x1={activeScene.width / 2}
-                  y1={0}
-                  x2={activeScene.width / 2}
-                  y2={activeScene.height}
-                  stroke="#6992f5"
-                  strokeOpacity="0.18"
-                  strokeWidth="1.5"
-                />
-                <line
-                  x1={0}
-                  y1={activeScene.height / 2}
-                  x2={activeScene.width}
-                  y2={activeScene.height / 2}
-                  stroke="#6992f5"
-                  strokeOpacity="0.18"
-                  strokeWidth="1.5"
-                />
-              </g>
-            )}
-
-            {state.showSafeGuides && (
-              <g pointerEvents="none">
-                <rect
-                  x={96}
-                  y={54}
-                  width={1728}
-                  height={972}
-                  fill="none"
-                  stroke="#f59f00"
-                  strokeOpacity="0.45"
-                  strokeWidth="2"
-                  strokeDasharray="8 6"
-                />
-                <rect
-                  x={192}
-                  y={108}
-                  width={1536}
-                  height={864}
-                  fill="none"
-                  stroke="#51cf66"
-                  strokeOpacity="0.4"
-                  strokeWidth="2"
-                  strokeDasharray="6 6"
-                />
-              </g>
-            )}
-
-            {renderSelectionBox()}
-          </svg>
+          <AnimationSvgRenderer
+            scene={evaluatedScene}
+            width={activeScene.width}
+            height={activeScene.height}
+            background={activeScene.background ?? '#0f131b'}
+            selectedObjectId={state.selectedLayerId}
+            nonSelectableObjectIds={backdropObjectIds}
+            effectiveScale={effectiveScale}
+            showGrid={state.showGrid}
+            showSafeGuides={state.showSafeGuides}
+            onSelectObject={(layerId) => dispatch({ type: 'SELECT_LAYER', layerId })}
+            ariaLabel={`${activeScene.name} composition preview`}
+          />
         </div>
       </div>
     </section>

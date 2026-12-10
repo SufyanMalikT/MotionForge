@@ -1,8 +1,18 @@
+import { cpuInstructionCycleDocument } from '../engine/animation/examples/cpuInstructionCycle'
+import { animationSceneToWorkspaceScene } from '../engine/animation/workspaceAdapter'
 import type { WorkspaceState } from '../types/workspace'
+
+const cpuCycleScene = animationSceneToWorkspaceScene(cpuInstructionCycleDocument.scenes[0], {
+  width: cpuInstructionCycleDocument.width,
+  height: cpuInstructionCycleDocument.height,
+  background: cpuInstructionCycleDocument.background,
+  displayName: '03 · CPU Instruction Cycle',
+})
 
 export const initialWorkspaceState: WorkspaceState = {
   activeSceneId: 'scene-title-reveal',
   selectedLayerId: 'layer-main-title',
+  currentTime: 1.2,
   currentFrame: 36,
   isPlaying: false,
   timelineZoom: 1,
@@ -23,6 +33,7 @@ export const initialWorkspaceState: WorkspaceState = {
       fps: 30,
       width: 1920,
       height: 1080,
+      background: '#131822',
       layers: [
         {
           id: 'layer-background',
@@ -36,6 +47,8 @@ export const initialWorkspaceState: WorkspaceState = {
           trackColor: '#3f4b5e',
           startFrame: 0,
           endFrame: 150,
+          animationObjectType: 'RECTANGLE',
+          geometry: { width: 1920, height: 1080, cornerRadius: 0 },
           transform: {
             x: 960,
             y: 540,
@@ -63,6 +76,8 @@ export const initialWorkspaceState: WorkspaceState = {
           trackColor: '#4c78a8',
           startFrame: 8,
           endFrame: 142,
+          animationObjectType: 'RECTANGLE',
+          geometry: { width: 320, height: 180, cornerRadius: 24 },
           transform: {
             x: 960,
             y: 440,
@@ -104,6 +119,7 @@ export const initialWorkspaceState: WorkspaceState = {
           trackColor: '#5c7cfa',
           startFrame: 12,
           endFrame: 150,
+          animationObjectType: 'TEXT',
           transform: {
             x: 960,
             y: 528,
@@ -152,6 +168,7 @@ export const initialWorkspaceState: WorkspaceState = {
           trackColor: '#3d9970',
           startFrame: 22,
           endFrame: 150,
+          animationObjectType: 'TEXT',
           transform: {
             x: 960,
             y: 622,
@@ -200,6 +217,7 @@ export const initialWorkspaceState: WorkspaceState = {
           trackColor: '#8d6e63',
           startFrame: 0,
           endFrame: 150,
+          animationObjectType: 'GROUP',
           transform: {
             x: 960,
             y: 540,
@@ -234,9 +252,11 @@ export const initialWorkspaceState: WorkspaceState = {
           trackColor: '#9c786c',
           startFrame: 6,
           endFrame: 150,
+          animationObjectType: 'ELLIPSE',
+          geometry: { rx: 290, ry: 110 },
           transform: {
-            x: 960,
-            y: 440,
+            x: 0,
+            y: -100,
             scaleX: 100,
             scaleY: 100,
             rotation: 18,
@@ -269,9 +289,11 @@ export const initialWorkspaceState: WorkspaceState = {
           trackColor: '#9c786c',
           startFrame: 18,
           endFrame: 145,
+          animationObjectType: 'RECTANGLE',
+          geometry: { width: 360, height: 4, cornerRadius: 2 },
           transform: {
-            x: 960,
-            y: 572,
+            x: 0,
+            y: 32,
             scaleX: 100,
             scaleY: 100,
             rotation: 0,
@@ -301,6 +323,7 @@ export const initialWorkspaceState: WorkspaceState = {
       fps: 30,
       width: 1920,
       height: 1080,
+      background: '#11151d',
       layers: [
         {
           id: 'lt-bg',
@@ -314,6 +337,8 @@ export const initialWorkspaceState: WorkspaceState = {
           trackColor: '#3f4b5e',
           startFrame: 0,
           endFrame: 120,
+          animationObjectType: 'RECTANGLE',
+          geometry: { width: 1920, height: 1080, cornerRadius: 0 },
           transform: {
             x: 960,
             y: 540,
@@ -341,6 +366,8 @@ export const initialWorkspaceState: WorkspaceState = {
           trackColor: '#4c78a8',
           startFrame: 6,
           endFrame: 112,
+          animationObjectType: 'RECTANGLE',
+          geometry: { width: 680, height: 300, cornerRadius: 10 },
           transform: {
             x: 520,
             y: 830,
@@ -376,6 +403,7 @@ export const initialWorkspaceState: WorkspaceState = {
           trackColor: '#5c7cfa',
           startFrame: 12,
           endFrame: 112,
+          animationObjectType: 'TEXT',
           transform: {
             x: 240,
             y: 816,
@@ -418,6 +446,7 @@ export const initialWorkspaceState: WorkspaceState = {
           trackColor: '#3d9970',
           startFrame: 16,
           endFrame: 112,
+          animationObjectType: 'TEXT',
           transform: {
             x: 240,
             y: 866,
@@ -443,5 +472,6 @@ export const initialWorkspaceState: WorkspaceState = {
         },
       ],
     },
+    cpuCycleScene,
   ],
 }

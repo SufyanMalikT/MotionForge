@@ -7,6 +7,7 @@ import { WorkspaceProvider, useWorkspace } from '../workspaceContext'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 interface HarnessSnapshot {
+  currentTime: number
   currentFrame: number
   isPlaying: boolean
   activeSceneId: string
@@ -23,6 +24,7 @@ function PlaybackHarness({
   const { state, dispatch } = useWorkspace()
   onUpdate(
     {
+      currentTime: state.currentTime,
       currentFrame: state.currentFrame,
       isPlaying: state.isPlaying,
       activeSceneId: state.activeSceneId,
@@ -32,12 +34,45 @@ function PlaybackHarness({
   return null
 }
 
-describe('WorkspaceProvider playback lifecycle', () => {
+describe('WorkspaceProvider requestAnimationFrame playback lifecycle', () => {
   let container: HTMLDivElement
   let root: Root
+  let currentTimeMs: number
+  let nextHandle: number
+  let pendingCallbacks: Map<number, FrameRequestCallback>
+  let rafSpy: ReturnType<typeof vi.spyOn>
+  let cancelRafSpy: ReturnType<typeof vi.spyOn>
+  let perfNowSpy: ReturnType<typeof vi.spyOn>
+
+  const stepAnimationFrame = (deltaMs: number) => {
+    currentTimeMs += deltaMs
+    const entries = Array.from(pendingCallbacks.entries())
+    pendingCallbacks.clear()
+    for (const [, cb] of entries) {
+      cb(currentTimeMs)
+    }
+  }
 
   beforeEach(() => {
-    vi.useFakeTimers()
+    currentTimeMs = 1000
+    nextHandle = 1
+    pendingCallbacks = new Map()
+
+    perfNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => currentTimeMs)
+    rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const id = nextHandle
+        nextHandle += 1
+        pendingCallbacks.set(id, cb)
+        return id
+      })
+    cancelRafSpy = vi
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation((id: number) => {
+        pendingCallbacks.delete(id)
+      })
+
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -48,15 +83,15 @@ describe('WorkspaceProvider playback lifecycle', () => {
       root.unmount()
     })
     container.remove()
-    vi.useRealTimers()
+    perfNowSpy.mockRestore()
+    rafSpy.mockRestore()
+    cancelRafSpy.mockRestore()
     vi.restoreAllMocks()
   })
 
-  it('creates only one interval across frame ticks and cleans up on pause, scene switch, and unmount', () => {
-    const setIntervalSpy = vi.spyOn(window, 'setInterval')
-    const clearIntervalSpy = vi.spyOn(window, 'clearInterval')
-
+  it('plays via requestAnimationFrame, pauses, resumes, seeks, stops, ends cleanly, and cleans up on scene switch/unmount', () => {
     let latest: HarnessSnapshot = {
+      currentTime: 0,
       currentFrame: 0,
       isPlaying: false,
       activeSceneId: '',
@@ -76,65 +111,115 @@ describe('WorkspaceProvider playback lifecycle', () => {
       )
     })
 
-    expect(setIntervalSpy).toHaveBeenCalledTimes(0)
+    expect(rafSpy).toHaveBeenCalledTimes(0)
     expect(latest.currentFrame).toBe(36)
+    expect(latest.currentTime).toBeCloseTo(1.2, 6)
 
-    // Start playback once
+    // Play starts one RAF loop
     act(() => {
       dispatchFn({ type: 'TOGGLE_PLAYING' })
     })
     expect(latest.isPlaying).toBe(true)
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1)
+    expect(pendingCallbacks.size).toBe(1)
 
-    // Repeated SET_PLAYING(true) does not create duplicate timers
+    // Repeated SET_PLAYING(true) does not create duplicate RAF loops
     act(() => {
       dispatchFn({ type: 'SET_PLAYING', isPlaying: true })
     })
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1)
+    expect(pendingCallbacks.size).toBe(1)
 
-    // Advance 5 frames (at 30fps -> 33ms interval): interval is NOT recreated per frame
+    // Advance 5 frames worth of elapsed time at 30fps (166.67ms -> +5 frames -> frame 41)
     act(() => {
-      vi.advanceTimersByTime(33 * 5)
+      stepAnimationFrame(100)
+    })
+    act(() => {
+      stepAnimationFrame(66.6667)
     })
     expect(latest.currentFrame).toBe(41)
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1)
+    expect(latest.currentTime).toBeCloseTo(1.366667, 4)
 
-    // Pause clears the interval
+    // Pause cancels RAF and preserves current position
     act(() => {
       dispatchFn({ type: 'TOGGLE_PLAYING' })
     })
     expect(latest.isPlaying).toBe(false)
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(1)
+    expect(pendingCallbacks.size).toBe(0)
+    const pausedFrame = latest.currentFrame
 
-    const frameAtPause = latest.currentFrame
+    // Seek updates frame & time while paused
     act(() => {
-      vi.advanceTimersByTime(500)
+      dispatchFn({ type: 'SET_CURRENT_FRAME', frame: 60 })
     })
-    expect(latest.currentFrame).toBe(frameAtPause)
+    expect(latest.currentFrame).toBe(60)
+    expect(latest.currentTime).toBeCloseTo(2.0, 6)
 
-    // Restart playback, then switch scene -> playback stops & timer clears
+    // Resume continues from sought/paused position (frame 60) rather than resetting
     act(() => {
       dispatchFn({ type: 'TOGGLE_PLAYING' })
     })
-    expect(setIntervalSpy).toHaveBeenCalledTimes(2)
+    expect(latest.isPlaying).toBe(true)
+    act(() => {
+      stepAnimationFrame(500)
+    })
+    expect(latest.currentFrame).toBe(75)
+    expect(pausedFrame).toBe(41)
+
+    // Stop resets playhead to 0 and cancels RAF
+    act(() => {
+      dispatchFn({ type: 'STOP_PLAYBACK' })
+    })
+    expect(latest.isPlaying).toBe(false)
+    expect(latest.currentFrame).toBe(0)
+    expect(latest.currentTime).toBe(0)
+    expect(pendingCallbacks.size).toBe(0)
+
+    // Switch to CPU Instruction Cycle scene (6s @ 30fps = 180 frames) and play to end
+    act(() => {
+      dispatchFn({ type: 'SELECT_SCENE', sceneId: 'scene-cpu-cycle' })
+    })
+    expect(latest.activeSceneId).toBe('scene-cpu-cycle')
+    expect(latest.currentFrame).toBe(0)
+    expect(latest.isPlaying).toBe(false)
+
+    act(() => {
+      dispatchFn({ type: 'TOGGLE_PLAYING' })
+    })
+    expect(latest.isPlaying).toBe(true)
+    expect(pendingCallbacks.size).toBe(1)
+
+    // Advance past 6.0s duration -> stops cleanly at frame 180
+    act(() => {
+      stepAnimationFrame(6500)
+    })
+    expect(latest.isPlaying).toBe(false)
+    expect(latest.currentTime).toBe(6)
+    expect(latest.currentFrame).toBe(180)
+    expect(pendingCallbacks.size).toBe(0)
+
+    // Start playing again and switch scene -> stops & cancels RAF
+    act(() => {
+      dispatchFn({ type: 'TOGGLE_PLAYING' })
+    })
+    expect(latest.isPlaying).toBe(true)
+    expect(pendingCallbacks.size).toBe(1)
 
     act(() => {
       dispatchFn({ type: 'SELECT_SCENE', sceneId: 'scene-lower-third' })
     })
-    expect(latest.activeSceneId).toBe('scene-lower-third')
     expect(latest.isPlaying).toBe(false)
     expect(latest.currentFrame).toBe(0)
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(2)
+    expect(pendingCallbacks.size).toBe(0)
 
-    // Start playback again and unmount -> timer clears on unmount
+    // Start playing again and unmount -> cancels RAF on unmount
     act(() => {
       dispatchFn({ type: 'TOGGLE_PLAYING' })
     })
-    expect(setIntervalSpy).toHaveBeenCalledTimes(3)
+    expect(pendingCallbacks.size).toBe(1)
 
     act(() => {
       root.unmount()
     })
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(3)
+    expect(pendingCallbacks.size).toBe(0)
+    expect(cancelRafSpy).toHaveBeenCalled()
   })
 })

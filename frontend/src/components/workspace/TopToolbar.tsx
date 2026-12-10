@@ -11,6 +11,7 @@ import {
   SkipForwardIcon,
   StepBackIcon,
   StepForwardIcon,
+  StopIcon,
   UndoIcon,
 } from './Icons'
 
@@ -251,6 +252,15 @@ export function TopToolbar() {
             onClick={() => dispatch({ type: 'TOGGLE_PLAYING' })}
           >
             {state.isPlaying ? <PauseIcon /> : <PlayIcon />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Stop"
+            title="Stop playback and reset to start"
+            onClick={() => dispatch({ type: 'STOP_PLAYBACK' })}
+          >
+            <StopIcon />
           </button>
           <button
             type="button"
