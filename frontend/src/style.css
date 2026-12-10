@@ -1,0 +1,62 @@
+:root {
+  font-family: "Segoe UI", sans-serif;
+  color: #eef1f7;
+  background: #10131a;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+}
+
+.app-shell {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 32px;
+}
+
+.welcome-panel {
+  width: min(100%, 680px);
+  padding: 48px;
+  border: 1px solid #293142;
+  border-radius: 20px;
+  background: #171c26;
+  box-shadow: 0 24px 80px rgb(0 0 0 / 24%);
+}
+
+.eyebrow {
+  margin: 0 0 16px;
+  color: #91a8ff;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(2.5rem, 8vw, 4.5rem);
+  letter-spacing: -0.06em;
+}
+
+.description {
+  max-width: 34rem;
+  margin: 20px 0 0;
+  color: #b7c0d0;
+  font-size: 1.1rem;
+  line-height: 1.6;
+}
+
+.version {
+  margin: 36px 0 0;
+  color: #8590a3;
+  font-size: 0.9rem;
+}
