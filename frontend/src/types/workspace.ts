@@ -1,0 +1,87 @@
+export type LayerKind = 'backdrop' | 'text' | 'shape' | 'group'
+
+export type TextAlign = 'left' | 'center' | 'right'
+
+export type PreviewQuality = 'full' | 'half' | 'quarter'
+
+export type WorkspaceLayoutPreset = 'standard' | 'animation' | 'compact'
+
+export type TopMenuId = 'file' | 'edit' | 'view' | 'help'
+
+export interface LayerTransform {
+  x: number
+  y: number
+  scaleX: number
+  scaleY: number
+  rotation: number
+  opacity: number
+}
+
+export interface LayerAppearance {
+  fillColor: string
+  strokeColor: string
+  strokeWidth: number
+  cornerRadius?: number
+}
+
+export interface LayerTypography {
+  content: string
+  fontFamily: string
+  fontSize: number
+  fontWeight: 400 | 500 | 600 | 700
+  letterSpacing: number
+  align: TextAlign
+}
+
+export interface KeyframeTrack {
+  id: string
+  property: string
+  label: string
+  frames: number[]
+}
+
+export interface LayerItem {
+  id: string
+  name: string
+  kind: LayerKind
+  parentId: string | null
+  visible: boolean
+  locked: boolean
+  expanded: boolean
+  timelineExpanded: boolean
+  trackColor: string
+  startFrame: number
+  endFrame: number
+  transform: LayerTransform
+  appearance: LayerAppearance
+  typography?: LayerTypography
+  keyframeTracks: KeyframeTrack[]
+}
+
+export interface SceneItem {
+  id: string
+  name: string
+  durationFrames: number
+  fps: number
+  width: number
+  height: number
+  layers: LayerItem[]
+}
+
+export interface WorkspaceState {
+  scenes: SceneItem[]
+  activeSceneId: string
+  selectedLayerId: string | null
+  currentFrame: number
+  isPlaying: boolean
+  timelineZoom: number
+  viewportZoom: number | 'fit'
+  showGrid: boolean
+  showSafeGuides: boolean
+  previewQuality: PreviewQuality
+  layoutPreset: WorkspaceLayoutPreset
+  leftPanelCollapsed: boolean
+  rightPanelCollapsed: boolean
+  timelineCollapsed: boolean
+  activeMenu: TopMenuId | null
+}

@@ -1,0 +1,357 @@
+import { useEffect, useRef } from 'react'
+import { formatTimecode, useWorkspace } from '../../state/workspaceContext'
+import type { PreviewQuality, TopMenuId, WorkspaceLayoutPreset } from '../../types/workspace'
+import {
+  MotionForgeMark,
+  PanelToggleIcon,
+  PauseIcon,
+  PlayIcon,
+  RedoIcon,
+  SkipBackIcon,
+  SkipForwardIcon,
+  StepBackIcon,
+  StepForwardIcon,
+  UndoIcon,
+} from './Icons'
+
+interface MenuEntry {
+  id: string
+  label: string
+  shortcut?: string
+  disabled?: boolean
+  checked?: boolean
+  onSelect?: () => void
+}
+
+export function TopToolbar() {
+  const { state, dispatch, activeScene, runtimeInfo } = useWorkspace()
+  const menuContainerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!state.activeMenu) {
+      return
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(event.target as Node)
+      ) {
+        dispatch({ type: 'SET_ACTIVE_MENU', menu: null })
+      }
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        dispatch({ type: 'SET_ACTIVE_MENU', menu: null })
+      }
+    }
+
+    window.addEventListener('mousedown', handlePointerDown)
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [state.activeMenu, dispatch])
+
+  const toggleMenu = (menu: TopMenuId) => {
+    dispatch({
+      type: 'SET_ACTIVE_MENU',
+      menu: state.activeMenu === menu ? null : menu,
+    })
+  }
+
+  const menus: Record<TopMenuId, MenuEntry[]> = {
+    file: [
+      { id: 'new-project', label: 'New Project…', shortcut: 'Ctrl+N', disabled: true },
+      { id: 'open-project', label: 'Open Project…', shortcut: 'Ctrl+O', disabled: true },
+      { id: 'save-project', label: 'Save Project', shortcut: 'Ctrl+S', disabled: true },
+      { id: 'export-video', label: 'Export Composition…', shortcut: 'Ctrl+M', disabled: true },
+    ],
+    edit: [
+      { id: 'undo', label: 'Undo', shortcut: 'Ctrl+Z', disabled: true },
+      { id: 'redo', label: 'Redo', shortcut: 'Ctrl+Y', disabled: true },
+      { id: 'deselect', label: 'Deselect Layer', onSelect: () => dispatch({ type: 'SELECT_LAYER', layerId: null }) },
+    ],
+    view: [
+      {
+        id: 'toggle-grid',
+        label: 'Composition Grid',
+        checked: state.showGrid,
+        onSelect: () => dispatch({ type: 'TOGGLE_GRID' }),
+      },
+      {
+        id: 'toggle-safe',
+        label: 'Title & Action Safe Guides',
+        checked: state.showSafeGuides,
+        onSelect: () => dispatch({ type: 'TOGGLE_SAFE_GUIDES' }),
+      },
+      {
+        id: 'fit-view',
+        label: 'Fit Composition to View',
+        onSelect: () => dispatch({ type: 'SET_VIEWPORT_ZOOM', zoom: 'fit' }),
+      },
+      {
+        id: 'toggle-left',
+        label: 'Scene & Layers Panel',
+        checked: !state.leftPanelCollapsed,
+        onSelect: () => dispatch({ type: 'TOGGLE_LEFT_PANEL' }),
+      },
+      {
+        id: 'toggle-right',
+        label: 'Properties Inspector',
+        checked: !state.rightPanelCollapsed,
+        onSelect: () => dispatch({ type: 'TOGGLE_RIGHT_PANEL' }),
+      },
+      {
+        id: 'toggle-timeline',
+        label: 'Timeline Panel',
+        checked: !state.timelineCollapsed,
+        onSelect: () => dispatch({ type: 'TOGGLE_TIMELINE_PANEL' }),
+      },
+    ],
+    help: [
+      { id: 'phase-info', label: 'Phase 2 · Workspace Foundation', disabled: true },
+      {
+        id: 'runtime-info',
+        label: `${runtimeInfo.isElectronRuntime ? 'Electron Desktop' : 'Browser Preview'} · v${runtimeInfo.version}`,
+        disabled: true,
+      },
+    ],
+  }
+
+  return (
+    <header className="top-toolbar" role="banner">
+      <div className="toolbar-left" ref={menuContainerRef}>
+        <div className="brand-lockup">
+          <MotionForgeMark size={18} />
+          <span className="brand-name">MotionForge</span>
+        </div>
+
+        <nav className="menu-bar" aria-label="Application menu">
+          {(['file', 'edit', 'view', 'help'] as TopMenuId[]).map((menuId) => {
+            const isOpen = state.activeMenu === menuId
+            const label = menuId.charAt(0).toUpperCase() + menuId.slice(1)
+            return (
+              <div key={menuId} className="menu-wrapper">
+                <button
+                  type="button"
+                  className={`menu-trigger ${isOpen ? 'is-open' : ''}`}
+                  aria-expanded={isOpen}
+                  aria-haspopup="menu"
+                  onClick={() => toggleMenu(menuId)}
+                >
+                  {label}
+                </button>
+                {isOpen && (
+                  <div className="menu-dropdown" role="menu">
+                    {menus[menuId].map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        role="menuitem"
+                        className={`menu-item ${entry.disabled ? 'is-disabled' : ''}`}
+                        disabled={entry.disabled}
+                        onClick={() => {
+                          if (!entry.disabled && entry.onSelect) {
+                            entry.onSelect()
+                            dispatch({ type: 'SET_ACTIVE_MENU', menu: null })
+                          }
+                        }}
+                      >
+                        <span className="menu-item-check" aria-hidden="true">
+                          {entry.checked ? '✓' : ''}
+                        </span>
+                        <span className="menu-item-label">{entry.label}</span>
+                        {entry.shortcut && <span className="menu-item-shortcut">{entry.shortcut}</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </nav>
+
+        <div className="toolbar-divider" aria-hidden="true" />
+
+        <div className="toolbar-group" aria-label="Project placeholders">
+          <button
+            type="button"
+            className="toolbar-btn is-placeholder"
+            disabled
+            aria-disabled="true"
+            title="New Project — disabled visual placeholder (file operations scheduled for a later phase)"
+          >
+            New Project
+          </button>
+          <button
+            type="button"
+            className="toolbar-btn is-placeholder"
+            disabled
+            aria-disabled="true"
+            title="Open Project — disabled visual placeholder (file operations scheduled for a later phase)"
+          >
+            Open Project
+          </button>
+        </div>
+
+        <div className="toolbar-divider" aria-hidden="true" />
+
+        <div className="toolbar-group" aria-label="History placeholders">
+          <button
+            type="button"
+            className="icon-btn is-placeholder"
+            disabled
+            aria-disabled="true"
+            aria-label="Undo (disabled)"
+            title="Undo — disabled visual placeholder (history stack not implemented yet)"
+          >
+            <UndoIcon />
+          </button>
+          <button
+            type="button"
+            className="icon-btn is-placeholder"
+            disabled
+            aria-disabled="true"
+            aria-label="Redo (disabled)"
+            title="Redo — disabled visual placeholder (history stack not implemented yet)"
+          >
+            <RedoIcon />
+          </button>
+        </div>
+      </div>
+
+      <div className="toolbar-center">
+        <div className="transport-cluster" aria-label="Playback transport">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Jump to start"
+            title="Jump to start frame"
+            onClick={() => dispatch({ type: 'SET_CURRENT_FRAME', frame: 0 })}
+          >
+            <SkipBackIcon />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Previous frame"
+            title="Step back 1 frame"
+            onClick={() => dispatch({ type: 'STEP_FRAME', delta: -1 })}
+          >
+            <StepBackIcon />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn play-btn ${state.isPlaying ? 'is-playing' : ''}`}
+            aria-label={state.isPlaying ? 'Pause' : 'Play'}
+            title={state.isPlaying ? 'Pause playhead' : 'Play playhead'}
+            onClick={() => dispatch({ type: 'TOGGLE_PLAYING' })}
+          >
+            {state.isPlaying ? <PauseIcon /> : <PlayIcon />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Next frame"
+            title="Step forward 1 frame"
+            onClick={() => dispatch({ type: 'STEP_FRAME', delta: 1 })}
+          >
+            <StepForwardIcon />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Jump to end"
+            title="Jump to end frame"
+            onClick={() => dispatch({ type: 'SET_CURRENT_FRAME', frame: activeScene.durationFrames })}
+          >
+            <SkipForwardIcon />
+          </button>
+        </div>
+
+        <span className="toolbar-timecode tabular-nums" title="Current composition timecode">
+          {formatTimecode(state.currentFrame, activeScene.fps)}
+        </span>
+
+        <label className="toolbar-select-label">
+          <span className="select-prefix">Quality</span>
+          <select
+            className="studio-select"
+            aria-label="Preview quality"
+            value={state.previewQuality}
+            onChange={(event) =>
+              dispatch({
+                type: 'SET_PREVIEW_QUALITY',
+                quality: event.target.value as PreviewQuality,
+              })
+            }
+          >
+            <option value="full">Full (1:1)</option>
+            <option value="half">Half (1:2)</option>
+            <option value="quarter">Quarter (1:4)</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="toolbar-right">
+        <label className="toolbar-select-label">
+          <span className="select-prefix">Workspace</span>
+          <select
+            className="studio-select"
+            aria-label="Workspace layout"
+            value={state.layoutPreset}
+            onChange={(event) =>
+              dispatch({
+                type: 'SET_LAYOUT_PRESET',
+                preset: event.target.value as WorkspaceLayoutPreset,
+              })
+            }
+          >
+            <option value="standard">Standard</option>
+            <option value="animation">Animation</option>
+            <option value="compact">Compact</option>
+          </select>
+        </label>
+
+        <div className="toolbar-divider" aria-hidden="true" />
+
+        <div className="toolbar-group" aria-label="Panel visibility">
+          <button
+            type="button"
+            className={`icon-btn ${!state.leftPanelCollapsed ? 'is-active' : ''}`}
+            aria-label="Toggle Scene & Layers panel"
+            title="Toggle Scene & Layers panel"
+            onClick={() => dispatch({ type: 'TOGGLE_LEFT_PANEL' })}
+          >
+            <PanelToggleIcon side="left" />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn ${!state.timelineCollapsed ? 'is-active' : ''}`}
+            aria-label="Toggle Timeline panel"
+            title="Toggle Timeline panel"
+            onClick={() => dispatch({ type: 'TOGGLE_TIMELINE_PANEL' })}
+          >
+            <PanelToggleIcon side="bottom" />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn ${!state.rightPanelCollapsed ? 'is-active' : ''}`}
+            aria-label="Toggle Properties Inspector panel"
+            title="Toggle Properties Inspector panel"
+            onClick={() => dispatch({ type: 'TOGGLE_RIGHT_PANEL' })}
+          >
+            <PanelToggleIcon side="right" />
+          </button>
+        </div>
+
+        <span className="runtime-version tabular-nums" title="Application version">
+          v{runtimeInfo.version}
+        </span>
+      </div>
+    </header>
+  )
+}
