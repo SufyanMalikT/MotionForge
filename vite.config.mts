@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
 const cspPlaceholder = '__MOTIONFORGE_CSP__'
+const projectRoot = dirname(fileURLToPath(import.meta.url))
 const packageJson = JSON.parse(
-  readFileSync(resolve(__dirname, 'package.json'), 'utf-8'),
+  readFileSync(resolve(projectRoot, 'package.json'), 'utf-8'),
 ) as { version?: string }
 
 function contentSecurityPolicyPlugin(isDevelopment: boolean): Plugin {
@@ -34,7 +36,7 @@ function contentSecurityPolicyPlugin(isDevelopment: boolean): Plugin {
 }
 
 export default defineConfig(({ command }) => ({
-  root: resolve(__dirname, 'frontend'),
+  root: resolve(projectRoot, 'frontend'),
   plugins: [react(), contentSecurityPolicyPlugin(command === 'serve')],
   define: {
     __APP_VERSION__: JSON.stringify(packageJson.version ?? '0.1.0'),
@@ -46,7 +48,7 @@ export default defineConfig(({ command }) => ({
     allowedHosts: true,
   },
   build: {
-    outDir: resolve(__dirname, 'dist'),
+    outDir: resolve(projectRoot, 'dist'),
     emptyOutDir: true,
   },
 }))
