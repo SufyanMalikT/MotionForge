@@ -9,6 +9,12 @@ import type {
   WorkspaceLayoutPreset,
   WorkspaceState,
 } from '../types/workspace'
+import {
+  findLayerById,
+  flattenLayersInOrder,
+  isLayerEffectivelyLocked,
+  updateLayerById,
+} from './layerTree'
 
 export type WorkspaceAction =
   | { type: 'SELECT_SCENE'; sceneId: string }
@@ -21,6 +27,7 @@ export type WorkspaceAction =
   | { type: 'UPDATE_LAYER_APPEARANCE'; layerId: string; patch: Partial<LayerAppearance> }
   | { type: 'UPDATE_LAYER_TYPOGRAPHY'; layerId: string; patch: Partial<LayerTypography> }
   | { type: 'SET_CURRENT_FRAME'; frame: number }
+  | { type: 'TICK_PLAYHEAD' }
   | { type: 'STEP_FRAME'; delta: number }
   | { type: 'TOGGLE_PLAYING' }
   | { type: 'SET_PLAYING'; isPlaying: boolean }
@@ -44,15 +51,24 @@ function updateActiveSceneLayer(
   layerId: string,
   updater: (layer: LayerItem) => LayerItem,
 ): SceneItem[] {
-  return state.scenes.map((scene) => {
+  let scenesChanged = false
+
+  const nextScenes = state.scenes.map((scene) => {
     if (scene.id !== state.activeSceneId) {
       return scene
     }
-    return {
-      ...scene,
-      layers: scene.layers.map((layer) => (layer.id === layerId ? updater(layer) : layer)),
+    const nextLayers = updateLayerById(scene.layers, layerId, updater)
+    if (nextLayers !== scene.layers) {
+      scenesChanged = true
+      return {
+        ...scene,
+        layers: nextLayers,
+      }
     }
+    return scene
   })
+
+  return scenesChanged ? nextScenes : state.scenes
 }
 
 function clampFrame(frame: number, durationFrames: number): number {
@@ -68,8 +84,11 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       if (!nextScene) {
         return state
       }
+      const allLayers = flattenLayersInOrder(nextScene.layers)
       const firstEditableLayer =
-        nextScene.layers.find((l) => !l.locked) ?? nextScene.layers[0] ?? null
+        allLayers.find((layer) => !isLayerEffectivelyLocked(nextScene.layers, layer.id)) ??
+        allLayers[0] ??
+        null
       return {
         ...state,
         activeSceneId: nextScene.id,
@@ -79,11 +98,22 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       }
     }
 
-    case 'SELECT_LAYER':
+    case 'SELECT_LAYER': {
+      if (action.layerId === null) {
+        return {
+          ...state,
+          selectedLayerId: null,
+        }
+      }
+      const exists = findLayerById(activeScene.layers, action.layerId)
+      if (!exists) {
+        return state
+      }
       return {
         ...state,
-        selectedLayerId: action.layerId,
+        selectedLayerId: exists.id,
       }
+    }
 
     case 'TOGGLE_LAYER_VISIBLE':
       return {
@@ -121,45 +151,46 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         })),
       }
 
-    case 'UPDATE_LAYER_TRANSFORM':
-      return {
-        ...state,
-        scenes: updateActiveSceneLayer(state, action.layerId, (layer) => {
-          if (layer.locked) {
-            return layer
-          }
-          return {
-            ...layer,
-            transform: {
-              ...layer.transform,
-              ...action.patch,
-            },
-          }
-        }),
+    case 'UPDATE_LAYER_TRANSFORM': {
+      if (isLayerEffectivelyLocked(activeScene.layers, action.layerId)) {
+        return state
       }
-
-    case 'UPDATE_LAYER_APPEARANCE':
       return {
         ...state,
-        scenes: updateActiveSceneLayer(state, action.layerId, (layer) => {
-          if (layer.locked) {
-            return layer
-          }
-          return {
-            ...layer,
-            appearance: {
-              ...layer.appearance,
-              ...action.patch,
-            },
-          }
-        }),
+        scenes: updateActiveSceneLayer(state, action.layerId, (layer) => ({
+          ...layer,
+          transform: {
+            ...layer.transform,
+            ...action.patch,
+          },
+        })),
       }
+    }
 
-    case 'UPDATE_LAYER_TYPOGRAPHY':
+    case 'UPDATE_LAYER_APPEARANCE': {
+      if (isLayerEffectivelyLocked(activeScene.layers, action.layerId)) {
+        return state
+      }
+      return {
+        ...state,
+        scenes: updateActiveSceneLayer(state, action.layerId, (layer) => ({
+          ...layer,
+          appearance: {
+            ...layer.appearance,
+            ...action.patch,
+          },
+        })),
+      }
+    }
+
+    case 'UPDATE_LAYER_TYPOGRAPHY': {
+      if (isLayerEffectivelyLocked(activeScene.layers, action.layerId)) {
+        return state
+      }
       return {
         ...state,
         scenes: updateActiveSceneLayer(state, action.layerId, (layer) => {
-          if (layer.locked || !layer.typography) {
+          if (!layer.typography) {
             return layer
           }
           return {
@@ -171,12 +202,24 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
           }
         }),
       }
+    }
 
     case 'SET_CURRENT_FRAME':
       return {
         ...state,
         currentFrame: clampFrame(action.frame, activeScene.durationFrames),
       }
+
+    case 'TICK_PLAYHEAD': {
+      if (!state.isPlaying) {
+        return state
+      }
+      const nextFrame = state.currentFrame + 1
+      return {
+        ...state,
+        currentFrame: nextFrame > activeScene.durationFrames ? 0 : nextFrame,
+      }
+    }
 
     case 'STEP_FRAME': {
       const nextFrame = clampFrame(state.currentFrame + action.delta, activeScene.durationFrames)

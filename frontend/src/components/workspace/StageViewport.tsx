@@ -1,4 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import {
+  flattenLayersInOrder,
+  getEffectiveLayerOpacity,
+  isLayerEffectivelyLocked,
+  isLayerEffectivelyVisible,
+} from '../../state/layerTree'
 import { useWorkspace } from '../../state/workspaceContext'
 import type { LayerItem } from '../../types/workspace'
 import { FitViewIcon, GridIcon, SafeGuidesIcon } from './Icons'
@@ -52,18 +58,7 @@ export function StageViewport() {
   const frameWidth = activeScene.width * effectiveScale
   const frameHeight = activeScene.height * effectiveScale
 
-  const layerById = new Map(activeScene.layers.map((layer) => [layer.id, layer]))
-
-  const isLayerEffectivelyVisible = (layer: LayerItem): boolean => {
-    if (!layer.visible) {
-      return false
-    }
-    if (layer.parentId) {
-      const parent = layerById.get(layer.parentId)
-      return parent ? isLayerEffectivelyVisible(parent) : true
-    }
-    return true
-  }
+  const orderedLayers = flattenLayersInOrder(activeScene.layers)
 
   const getLayerTransformAttr = (layer: LayerItem) => {
     const sx = layer.transform.scaleX / 100
@@ -72,13 +67,11 @@ export function StageViewport() {
   }
 
   const renderLayerGraphic = (layer: LayerItem) => {
-    if (!isLayerEffectivelyVisible(layer)) {
+    if (!isLayerEffectivelyVisible(activeScene.layers, layer.id)) {
       return null
     }
 
-    const parentGroup = layer.parentId ? layerById.get(layer.parentId) : null
-    const parentOpacity = parentGroup ? parentGroup.transform.opacity / 100 : 1
-    const opacity = (layer.transform.opacity / 100) * parentOpacity
+    const opacity = getEffectiveLayerOpacity(activeScene.layers, layer.id)
 
     if (layer.kind === 'backdrop') {
       return (
@@ -259,9 +252,14 @@ export function StageViewport() {
   }
 
   const renderSelectionBox = () => {
-    if (!selectedLayer || !isLayerEffectivelyVisible(selectedLayer) || selectedLayer.kind === 'backdrop') {
+    if (
+      !selectedLayer ||
+      !isLayerEffectivelyVisible(activeScene.layers, selectedLayer.id) ||
+      selectedLayer.kind === 'backdrop'
+    ) {
       return null
     }
+    const selectionLocked = isLayerEffectivelyLocked(activeScene.layers, selectedLayer.id)
 
     let boxW = 360
     let boxH = 140
@@ -297,7 +295,7 @@ export function StageViewport() {
           width={boxW}
           height={boxH}
           fill="none"
-          stroke={selectedLayer.locked ? '#8b95a7' : '#6992f5'}
+          stroke={selectionLocked ? '#8b95a7' : '#6992f5'}
           strokeWidth={2 / effectiveScale}
           strokeDasharray={`${6 / effectiveScale} ${4 / effectiveScale}`}
         />
@@ -316,7 +314,7 @@ export function StageViewport() {
               width={handleSize}
               height={handleSize}
               fill="#eef2fb"
-              stroke={selectedLayer.locked ? '#8b95a7' : '#6992f5'}
+              stroke={selectionLocked ? '#8b95a7' : '#6992f5'}
               strokeWidth={1.5 / effectiveScale}
             />
           )
@@ -418,7 +416,7 @@ export function StageViewport() {
               </pattern>
             </defs>
 
-            {activeScene.layers.map((layer) => renderLayerGraphic(layer))}
+            {orderedLayers.map((layer) => renderLayerGraphic(layer))}
 
             {state.showGrid && (
               <g pointerEvents="none">

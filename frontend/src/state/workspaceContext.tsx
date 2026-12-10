@@ -10,6 +10,7 @@ import {
 import { getDesktopRuntimeInfo, type RuntimeEnvironmentInfo } from '../services/desktopBridge'
 import type { LayerItem, SceneItem, WorkspaceState } from '../types/workspace'
 import { initialWorkspaceState } from './initialWorkspaceState'
+import { findLayerById } from './layerTree'
 import { getActiveScene, workspaceReducer, type WorkspaceAction } from './workspaceReducer'
 
 interface WorkspaceContextValue {
@@ -30,8 +31,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   })
 
   const activeScene = getActiveScene(state)
-  const selectedLayer =
-    activeScene.layers.find((layer) => layer.id === state.selectedLayerId) ?? null
+  const selectedLayer = findLayerById(activeScene.layers, state.selectedLayerId)
 
   useEffect(() => {
     let active = true
@@ -50,20 +50,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return
     }
 
-    const intervalMs = Math.max(16, Math.round(1000 / activeScene.fps))
+    const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, activeScene.fps)))
     const timer = window.setInterval(() => {
-      const nextFrame = state.currentFrame + 1
-      if (nextFrame > activeScene.durationFrames) {
-        dispatch({ type: 'SET_CURRENT_FRAME', frame: 0 })
-      } else {
-        dispatch({ type: 'SET_CURRENT_FRAME', frame: nextFrame })
-      }
+      dispatch({ type: 'TICK_PLAYHEAD' })
     }, intervalMs)
 
     return () => {
       window.clearInterval(timer)
     }
-  }, [state.isPlaying, state.currentFrame, activeScene.fps, activeScene.durationFrames])
+  }, [state.isPlaying, activeScene.id, activeScene.fps])
 
   return (
     <WorkspaceContext.Provider

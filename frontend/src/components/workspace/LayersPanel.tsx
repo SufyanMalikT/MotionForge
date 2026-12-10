@@ -1,3 +1,9 @@
+import {
+  getDirectChildren,
+  getTopLevelLayers,
+  isLayerEffectivelyLocked,
+  isLayerEffectivelyVisible,
+} from '../../state/layerTree'
 import { useWorkspace } from '../../state/workspaceContext'
 import type { LayerItem } from '../../types/workspace'
 import { ChevronIcon, EyeIcon, LayerKindIcon, LockIcon } from './Icons'
@@ -22,26 +28,21 @@ export function LayersPanel() {
     )
   }
 
-  const childrenMap = new Map<string, LayerItem[]>()
-  for (const layer of activeScene.layers) {
-    if (layer.parentId) {
-      const existing = childrenMap.get(layer.parentId) ?? []
-      existing.push(layer)
-      childrenMap.set(layer.parentId, existing)
-    }
-  }
-
-  const topLevelLayers = activeScene.layers.filter((layer) => layer.parentId === null)
+  const topLevelLayers = getTopLevelLayers(activeScene.layers)
 
   const renderLayerRow = (layer: LayerItem, depth: number) => {
-    const children = childrenMap.get(layer.id) ?? []
+    const children = getDirectChildren(activeScene.layers, layer.id)
     const hasChildren = children.length > 0
     const isSelected = state.selectedLayerId === layer.id
+    const effectivelyVisible = isLayerEffectivelyVisible(activeScene.layers, layer.id)
+    const effectivelyLocked = isLayerEffectivelyLocked(activeScene.layers, layer.id)
+    const hiddenByParent = layer.visible && !effectivelyVisible
+    const lockedByParent = !layer.locked && effectivelyLocked
 
     return (
       <div key={layer.id}>
         <div
-          className={`layer-row ${isSelected ? 'is-selected' : ''} ${!layer.visible ? 'is-hidden-layer' : ''}`}
+          className={`layer-row ${isSelected ? 'is-selected' : ''} ${!effectivelyVisible ? 'is-hidden-layer' : ''}`}
           style={{ paddingLeft: `${8 + depth * 16}px` }}
           onClick={() => dispatch({ type: 'SELECT_LAYER', layerId: layer.id })}
         >
@@ -79,9 +80,15 @@ export function LayersPanel() {
           <div className="layer-row-actions">
             <button
               type="button"
-              className={`tiny-icon-btn ${layer.visible ? 'is-on' : 'is-off'}`}
+              className={`tiny-icon-btn ${effectivelyVisible ? 'is-on' : 'is-off'}`}
               aria-label={layer.visible ? `Hide ${layer.name}` : `Show ${layer.name}`}
-              title={layer.visible ? 'Hide layer' : 'Show layer'}
+              title={
+                hiddenByParent
+                  ? 'Hidden by parent layer (own visibility is enabled)'
+                  : layer.visible
+                    ? 'Hide layer'
+                    : 'Show layer'
+              }
               onClick={(event) => {
                 event.stopPropagation()
                 dispatch({ type: 'TOGGLE_LAYER_VISIBLE', layerId: layer.id })
@@ -91,15 +98,21 @@ export function LayersPanel() {
             </button>
             <button
               type="button"
-              className={`tiny-icon-btn ${layer.locked ? 'is-locked' : ''}`}
+              className={`tiny-icon-btn ${effectivelyLocked ? 'is-locked' : ''}`}
               aria-label={layer.locked ? `Unlock ${layer.name}` : `Lock ${layer.name}`}
-              title={layer.locked ? 'Unlock layer' : 'Lock layer'}
+              title={
+                lockedByParent
+                  ? 'Locked by parent layer'
+                  : layer.locked
+                    ? 'Unlock layer'
+                    : 'Lock layer'
+              }
               onClick={(event) => {
                 event.stopPropagation()
                 dispatch({ type: 'TOGGLE_LAYER_LOCKED', layerId: layer.id })
               }}
             >
-              <LockIcon locked={layer.locked} />
+              <LockIcon locked={effectivelyLocked} />
             </button>
           </div>
         </div>

@@ -15,7 +15,8 @@
     "dev:electron": "electron-vite dev",
     "build": "electron-vite build",
     "build:web": "vite build",
-    "typecheck": "tsc --noEmit -p tsconfig.electron.json && tsc --noEmit -p tsconfig.frontend.json"
+    "typecheck": "tsc --noEmit -p tsconfig.electron.json && tsc --noEmit -p tsconfig.frontend.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "electron": "45.7.0",
@@ -28,7 +29,9 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
     "electron-vite": "6.0.0",
+    "jsdom": "^31.1.0",
     "typescript": "7.0.2",
-    "vite": "8.4.2"
+    "vite": "8.4.2",
+    "vitest": "^5.1.2"
   }
 }

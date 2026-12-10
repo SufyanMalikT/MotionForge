@@ -1,4 +1,9 @@
 import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
+import {
+  getDirectChildren,
+  getTopLevelLayers,
+  isLayerEffectivelyVisible,
+} from '../../state/layerTree'
 import { formatTimecode, useWorkspace } from '../../state/workspaceContext'
 import type { KeyframeTrack, LayerItem } from '../../types/workspace'
 import {
@@ -13,8 +18,8 @@ import {
 } from './Icons'
 
 type TimelineRow =
-  | { kind: 'layer'; layer: LayerItem }
-  | { kind: 'property'; layer: LayerItem; track: KeyframeTrack }
+  | { kind: 'layer'; layer: LayerItem; depth: number }
+  | { kind: 'property'; layer: LayerItem; track: KeyframeTrack; depth: number }
 
 export function TimelinePanel() {
   const { state, dispatch, activeScene } = useWorkspace()
@@ -53,7 +58,9 @@ export function TimelinePanel() {
   const handleRulerPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (isScrubbingRef.current) {
       isScrubbingRef.current = false
-      event.currentTarget.releasePointerCapture(event.pointerId)
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      }
     }
   }
 
@@ -80,13 +87,22 @@ export function TimelinePanel() {
   }
 
   const rows: TimelineRow[] = []
-  for (const layer of activeScene.layers) {
-    rows.push({ kind: 'layer', layer })
+  const appendLayerRows = (layer: LayerItem, depth: number) => {
+    rows.push({ kind: 'layer', layer, depth })
     if (layer.timelineExpanded && layer.keyframeTracks.length > 0) {
       for (const track of layer.keyframeTracks) {
-        rows.push({ kind: 'property', layer, track })
+        rows.push({ kind: 'property', layer, track, depth })
       }
     }
+    const children = getDirectChildren(activeScene.layers, layer.id)
+    if (children.length > 0 && layer.expanded) {
+      for (const child of children) {
+        appendLayerRows(child, depth + 1)
+      }
+    }
+  }
+  for (const topLayer of getTopLevelLayers(activeScene.layers)) {
+    appendLayerRows(topLayer, 0)
   }
 
   const majorStep = state.timelineZoom >= 1.5 ? 15 : 30
@@ -223,6 +239,7 @@ export function TimelinePanel() {
                   <div
                     key={`hdr-${layer.id}`}
                     className={`timeline-header-row ${isSelected ? 'is-selected' : ''}`}
+                    style={{ paddingLeft: `${8 + row.depth * 14}px` }}
                     onClick={() => dispatch({ type: 'SELECT_LAYER', layerId: layer.id })}
                   >
                     <span className="track-disclosure-slot">
@@ -258,7 +275,11 @@ export function TimelinePanel() {
               }
 
               return (
-                <div key={`hdr-${row.layer.id}-${row.track.id}`} className="timeline-property-row">
+                <div
+                  key={`hdr-${row.layer.id}-${row.track.id}`}
+                  className="timeline-property-row"
+                  style={{ paddingLeft: `${34 + row.depth * 14}px` }}
+                >
                   <span className="property-track-label">{row.track.label}</span>
                   <span className="property-kf-count tabular-nums">
                     {row.track.frames.length} kf
@@ -282,6 +303,7 @@ export function TimelinePanel() {
                 onPointerDown={handleRulerPointerDown}
                 onPointerMove={handleRulerPointerMove}
                 onPointerUp={handleRulerPointerUp}
+                onPointerCancel={handleRulerPointerUp}
                 onKeyDown={(event) => {
                   if (event.key === 'ArrowLeft') {
                     dispatch({ type: 'STEP_FRAME', delta: -1 })
@@ -316,6 +338,10 @@ export function TimelinePanel() {
                     const barLeft = layer.startFrame * pixelsPerFrame
                     const barWidth = Math.max(12, (layer.endFrame - layer.startFrame) * pixelsPerFrame)
                     const isSelected = state.selectedLayerId === layer.id
+                    const effectivelyVisible = isLayerEffectivelyVisible(
+                      activeScene.layers,
+                      layer.id,
+                    )
                     return (
                       <div
                         key={`lane-${layer.id}`}
@@ -323,7 +349,7 @@ export function TimelinePanel() {
                         onClick={() => dispatch({ type: 'SELECT_LAYER', layerId: layer.id })}
                       >
                         <div
-                          className={`timeline-duration-bar ${!layer.visible ? 'is-dimmed' : ''}`}
+                          className={`timeline-duration-bar ${!effectivelyVisible ? 'is-dimmed' : ''}`}
                           style={{
                             left: `${barLeft}px`,
                             width: `${barWidth}px`,

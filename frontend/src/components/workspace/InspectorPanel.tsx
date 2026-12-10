@@ -1,3 +1,4 @@
+import { getLockingAncestor, isLayerEffectivelyLocked } from '../../state/layerTree'
 import { useWorkspace } from '../../state/workspaceContext'
 import type { TextAlign } from '../../types/workspace'
 import { ChevronIcon, LayerKindIcon, LockIcon } from './Icons'
@@ -5,7 +6,7 @@ import { ChevronIcon, LayerKindIcon, LockIcon } from './Icons'
 const LOCAL_FONT_FAMILIES = ['Segoe UI', 'Cascadia Mono', 'Consolas', 'Georgia', 'Arial']
 
 export function InspectorPanel() {
-  const { state, dispatch, selectedLayer } = useWorkspace()
+  const { state, dispatch, activeScene, selectedLayer } = useWorkspace()
 
   if (state.rightPanelCollapsed) {
     return (
@@ -28,6 +29,13 @@ export function InspectorPanel() {
     const parsed = Number(raw)
     return Number.isFinite(parsed) ? parsed : fallback
   }
+
+  const effectivelyLocked = selectedLayer
+    ? isLayerEffectivelyLocked(activeScene.layers, selectedLayer.id)
+    : false
+  const lockingAncestor = selectedLayer
+    ? getLockingAncestor(activeScene.layers, selectedLayer.id)
+    : null
 
   return (
     <aside className="panel right-panel" aria-label="Properties Inspector">
@@ -61,25 +69,41 @@ export function InspectorPanel() {
             </div>
             <span className="inspector-target-kind">
               {selectedLayer.kind}
-              {selectedLayer.locked ? ' · Locked' : ''}
+              {effectivelyLocked ? ' · Locked' : ''}
             </span>
           </div>
 
-          {selectedLayer.locked && (
+          {effectivelyLocked && (
             <div className="locked-notice" role="status">
               <span className="locked-notice-text">
                 <LockIcon locked size={12} />
-                <span>Layer is locked</span>
+                <span>
+                  {lockingAncestor
+                    ? `Locked by parent (${lockingAncestor.name})`
+                    : 'Layer is locked'}
+                </span>
               </span>
-              <button
-                type="button"
-                className="compact-action-btn"
-                onClick={() =>
-                  dispatch({ type: 'TOGGLE_LAYER_LOCKED', layerId: selectedLayer.id })
-                }
-              >
-                Unlock
-              </button>
+              {selectedLayer.locked ? (
+                <button
+                  type="button"
+                  className="compact-action-btn"
+                  onClick={() =>
+                    dispatch({ type: 'TOGGLE_LAYER_LOCKED', layerId: selectedLayer.id })
+                  }
+                >
+                  Unlock
+                </button>
+              ) : lockingAncestor ? (
+                <button
+                  type="button"
+                  className="compact-action-btn"
+                  onClick={() =>
+                    dispatch({ type: 'SELECT_LAYER', layerId: lockingAncestor.id })
+                  }
+                >
+                  Select Parent
+                </button>
+              ) : null}
             </div>
           )}
 
@@ -92,7 +116,7 @@ export function InspectorPanel() {
                 <input
                   type="number"
                   className="studio-input tabular-nums"
-                  disabled={selectedLayer.locked}
+                  disabled={effectivelyLocked}
                   value={selectedLayer.transform.x}
                   onChange={(event) =>
                     dispatch({
@@ -109,7 +133,7 @@ export function InspectorPanel() {
                 <input
                   type="number"
                   className="studio-input tabular-nums"
-                  disabled={selectedLayer.locked}
+                  disabled={effectivelyLocked}
                   value={selectedLayer.transform.y}
                   onChange={(event) =>
                     dispatch({
@@ -126,7 +150,7 @@ export function InspectorPanel() {
                 <input
                   type="number"
                   className="studio-input tabular-nums"
-                  disabled={selectedLayer.locked}
+                  disabled={effectivelyLocked}
                   value={selectedLayer.transform.scaleX}
                   onChange={(event) =>
                     dispatch({
@@ -145,7 +169,7 @@ export function InspectorPanel() {
                 <input
                   type="number"
                   className="studio-input tabular-nums"
-                  disabled={selectedLayer.locked}
+                  disabled={effectivelyLocked}
                   value={selectedLayer.transform.scaleY}
                   onChange={(event) =>
                     dispatch({
@@ -170,7 +194,7 @@ export function InspectorPanel() {
                     max={180}
                     step={1}
                     className="studio-range"
-                    disabled={selectedLayer.locked}
+                    disabled={effectivelyLocked}
                     value={selectedLayer.transform.rotation}
                     onChange={(event) =>
                       dispatch({
@@ -183,7 +207,7 @@ export function InspectorPanel() {
                   <input
                     type="number"
                     className="studio-input compact-num tabular-nums"
-                    disabled={selectedLayer.locked}
+                    disabled={effectivelyLocked}
                     value={selectedLayer.transform.rotation}
                     onChange={(event) =>
                       dispatch({
@@ -210,7 +234,7 @@ export function InspectorPanel() {
                     max={100}
                     step={1}
                     className="studio-range"
-                    disabled={selectedLayer.locked}
+                    disabled={effectivelyLocked}
                     value={selectedLayer.transform.opacity}
                     onChange={(event) =>
                       dispatch({
@@ -225,7 +249,7 @@ export function InspectorPanel() {
                     min={0}
                     max={100}
                     className="studio-input compact-num tabular-nums"
-                    disabled={selectedLayer.locked}
+                    disabled={effectivelyLocked}
                     value={selectedLayer.transform.opacity}
                     onChange={(event) =>
                       dispatch({
@@ -259,7 +283,7 @@ export function InspectorPanel() {
                     type="color"
                     className="studio-color-swatch"
                     aria-label="Fill color"
-                    disabled={selectedLayer.locked}
+                    disabled={effectivelyLocked}
                     value={
                       selectedLayer.appearance.fillColor === 'none'
                         ? '#000000'
@@ -277,7 +301,7 @@ export function InspectorPanel() {
                     type="text"
                     className="studio-input hex-input tabular-nums"
                     aria-label="Fill color value"
-                    disabled={selectedLayer.locked}
+                    disabled={effectivelyLocked}
                     value={selectedLayer.appearance.fillColor}
                     onChange={(event) =>
                       dispatch({
@@ -297,7 +321,7 @@ export function InspectorPanel() {
                     type="color"
                     className="studio-color-swatch"
                     aria-label="Stroke color"
-                    disabled={selectedLayer.locked}
+                    disabled={effectivelyLocked}
                     value={selectedLayer.appearance.strokeColor}
                     onChange={(event) =>
                       dispatch({
@@ -315,7 +339,7 @@ export function InspectorPanel() {
                     className="studio-input compact-num tabular-nums"
                     aria-label="Stroke width"
                     title="Stroke width (px)"
-                    disabled={selectedLayer.locked}
+                    disabled={effectivelyLocked}
                     value={selectedLayer.appearance.strokeWidth}
                     onChange={(event) =>
                       dispatch({
@@ -341,7 +365,7 @@ export function InspectorPanel() {
                     min={0}
                     max={200}
                     className="studio-input compact-num tabular-nums"
-                    disabled={selectedLayer.locked}
+                    disabled={effectivelyLocked}
                     value={selectedLayer.appearance.cornerRadius}
                     onChange={(event) =>
                       dispatch({
@@ -374,7 +398,7 @@ export function InspectorPanel() {
                   <input
                     type="text"
                     className="studio-input"
-                    disabled={selectedLayer.locked}
+                    disabled={effectivelyLocked}
                     value={selectedLayer.typography.content}
                     onChange={(event) =>
                       dispatch({
@@ -390,7 +414,7 @@ export function InspectorPanel() {
                   <span className="field-label">Font Family</span>
                   <select
                     className="studio-select full-width"
-                    disabled={selectedLayer.locked}
+                    disabled={effectivelyLocked}
                     value={selectedLayer.typography.fontFamily}
                     onChange={(event) =>
                       dispatch({
@@ -416,7 +440,7 @@ export function InspectorPanel() {
                       min={8}
                       max={280}
                       className="studio-input tabular-nums"
-                      disabled={selectedLayer.locked}
+                      disabled={effectivelyLocked}
                       value={selectedLayer.typography.fontSize}
                       onChange={(event) =>
                         dispatch({
@@ -440,7 +464,7 @@ export function InspectorPanel() {
                     <span className="field-label">Weight</span>
                     <select
                       className="studio-select full-width tabular-nums"
-                      disabled={selectedLayer.locked}
+                      disabled={effectivelyLocked}
                       value={selectedLayer.typography.fontWeight}
                       onChange={(event) =>
                         dispatch({
@@ -469,7 +493,7 @@ export function InspectorPanel() {
                       max={40}
                       step={0.5}
                       className="studio-input tabular-nums"
-                      disabled={selectedLayer.locked}
+                      disabled={effectivelyLocked}
                       value={selectedLayer.typography.letterSpacing}
                       onChange={(event) =>
                         dispatch({
@@ -494,7 +518,7 @@ export function InspectorPanel() {
                           key={alignOption}
                           type="button"
                           className={`segmented-btn ${selectedLayer.typography?.align === alignOption ? 'is-active' : ''}`}
-                          disabled={selectedLayer.locked}
+                          disabled={effectivelyLocked}
                           onClick={() =>
                             dispatch({
                               type: 'UPDATE_LAYER_TYPOGRAPHY',

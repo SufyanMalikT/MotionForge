@@ -56,6 +56,7 @@ export interface LayerItem {
   appearance: LayerAppearance
   typography?: LayerTypography
   keyframeTracks: KeyframeTrack[]
+  children?: LayerItem[]
 }
 
 export interface SceneItem {
