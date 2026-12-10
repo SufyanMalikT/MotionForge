@@ -25,7 +25,8 @@ interface MenuEntry {
 }
 
 export function TopToolbar() {
-  const { state, dispatch, activeScene, runtimeInfo } = useWorkspace()
+  const { state, dispatch, activeScene, runtimeInfo, canUndo, canRedo, undo, redo } =
+    useWorkspace()
   const menuContainerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -71,8 +72,8 @@ export function TopToolbar() {
       { id: 'export-video', label: 'Export Composition…', shortcut: 'Ctrl+M', disabled: true },
     ],
     edit: [
-      { id: 'undo', label: 'Undo', shortcut: 'Ctrl+Z', disabled: true },
-      { id: 'redo', label: 'Redo', shortcut: 'Ctrl+Y', disabled: true },
+      { id: 'undo', label: 'Undo', shortcut: 'Ctrl+Z', disabled: !canUndo, onSelect: undo },
+      { id: 'redo', label: 'Redo', shortcut: 'Ctrl+Y', disabled: !canRedo, onSelect: redo },
       { id: 'deselect', label: 'Deselect Layer', onSelect: () => dispatch({ type: 'SELECT_LAYER', layerId: null }) },
     ],
     view: [
@@ -125,7 +126,7 @@ export function TopToolbar() {
   return (
     <header className="top-toolbar" role="banner">
       <div className="toolbar-left" ref={menuContainerRef}>
-        <div className="brand-lockup">
+        <div className="brand-lockup" title="MotionForge">
           <MotionForgeMark size={18} />
           <span className="brand-name">MotionForge</span>
         </div>
@@ -200,24 +201,26 @@ export function TopToolbar() {
 
         <div className="toolbar-divider" aria-hidden="true" />
 
-        <div className="toolbar-group" aria-label="History placeholders">
+        <div className="toolbar-group" aria-label="History controls">
           <button
             type="button"
-            className="icon-btn is-placeholder"
-            disabled
-            aria-disabled="true"
-            aria-label="Undo (disabled)"
-            title="Undo — disabled visual placeholder (history stack not implemented yet)"
+            className="icon-btn"
+            disabled={!canUndo}
+            aria-label="Undo"
+            title={canUndo ? 'Undo last edit (Ctrl+Z)' : 'Nothing to undo (Ctrl+Z)'}
+            onClick={undo}
           >
             <UndoIcon />
           </button>
           <button
             type="button"
-            className="icon-btn is-placeholder"
-            disabled
-            aria-disabled="true"
-            aria-label="Redo (disabled)"
-            title="Redo — disabled visual placeholder (history stack not implemented yet)"
+            className="icon-btn"
+            disabled={!canRedo}
+            aria-label="Redo"
+            title={
+              canRedo ? 'Redo last undone edit (Ctrl+Y / Ctrl+Shift+Z)' : 'Nothing to redo (Ctrl+Y)'
+            }
+            onClick={redo}
           >
             <RedoIcon />
           </button>

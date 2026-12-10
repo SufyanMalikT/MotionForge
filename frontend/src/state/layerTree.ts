@@ -195,3 +195,42 @@ export function getDirectChildren(layers: LayerItem[], parentId: string): LayerI
 export function getTopLevelLayers(layers: LayerItem[]): LayerItem[] {
   return layers.filter((layer) => layer.parentId === null)
 }
+
+export function removeLayerById(layers: LayerItem[], targetId: string): LayerItem[] {
+  const toRemove = new Set<string>([targetId])
+  let added = true
+  const flat = flattenLayersInOrder(layers)
+  while (added) {
+    added = false
+    for (const candidate of flat) {
+      if (candidate.parentId && toRemove.has(candidate.parentId) && !toRemove.has(candidate.id)) {
+        toRemove.add(candidate.id)
+        added = true
+      }
+    }
+  }
+
+  let changed = false
+  const filterTree = (items: LayerItem[]): LayerItem[] => {
+    const next: LayerItem[] = []
+    for (const item of items) {
+      if (toRemove.has(item.id)) {
+        changed = true
+        continue
+      }
+      if (item.children && item.children.length > 0) {
+        const nextChildren = filterTree(item.children)
+        if (nextChildren !== item.children) {
+          changed = true
+          next.push({ ...item, children: nextChildren })
+          continue
+        }
+      }
+      next.push(item)
+    }
+    return next
+  }
+
+  const filtered = filterTree(layers)
+  return changed ? filtered : layers
+}

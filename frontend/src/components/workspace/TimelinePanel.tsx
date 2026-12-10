@@ -1,10 +1,15 @@
-import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
+import { useMemo, useRef, type PointerEvent as ReactPointerEvent } from 'react'
+import { timesMatch } from '../../engine/animation/keyframeOperations'
+import { ANIMATABLE_PROPERTY_LABELS } from '../../engine/animation/workspaceAdapter'
 import {
+  findLayerById,
   getDirectChildren,
   getTopLevelLayers,
+  isLayerEffectivelyLocked,
   isLayerEffectivelyVisible,
 } from '../../state/layerTree'
 import { formatTimecode, useWorkspace } from '../../state/workspaceContext'
+import type { AnimatableProperty, AnimationKeyframe } from '../../types/animation'
 import type { KeyframeTrack, LayerItem } from '../../types/workspace'
 import {
   ChevronIcon,
@@ -19,24 +24,57 @@ import {
 } from './Icons'
 
 type TimelineRow =
-  | { kind: 'layer'; layer: LayerItem; depth: number }
-  | { kind: 'property'; layer: LayerItem; track: KeyframeTrack; depth: number }
+  | { kind: 'layer'; layer: LayerItem; depth: number; hasTracks: boolean }
+  | {
+      kind: 'animated-property'
+      layer: LayerItem
+      property: AnimatableProperty
+      label: string
+      keyframes: AnimationKeyframe[]
+      depth: number
+    }
+  | { kind: 'legacy-property'; layer: LayerItem; track: KeyframeTrack; depth: number }
+
+function getLayerAnimatedEntries(
+  layer: LayerItem,
+): Array<{ property: AnimatableProperty; label: string; keyframes: AnimationKeyframe[] }> {
+  if (!layer.animatedProperties) {
+    return []
+  }
+  const entries: Array<{
+    property: AnimatableProperty
+    label: string
+    keyframes: AnimationKeyframe[]
+  }> = []
+
+  for (const [prop, track] of Object.entries(layer.animatedProperties)) {
+    if (Array.isArray(track) && track.length > 0) {
+      entries.push({
+        property: prop as AnimatableProperty,
+        label: ANIMATABLE_PROPERTY_LABELS[prop] ?? prop,
+        keyframes: track,
+      })
+    }
+  }
+  return entries
+}
 
 export function TimelinePanel() {
   const { state, dispatch, activeScene } = useWorkspace()
   const rulerRef = useRef<HTMLDivElement>(null)
   const isScrubbingRef = useRef(false)
 
+  const safeFps = Math.max(1, activeScene.fps)
   const pixelsPerFrame = 6 * state.timelineZoom
+  const pixelsPerSecond = safeFps * pixelsPerFrame
   const totalTimelineWidth = Math.max(640, activeScene.durationFrames * pixelsPerFrame + 48)
-  const playheadLeftPx = state.currentTime * Math.max(1, activeScene.fps) * pixelsPerFrame
+  const playheadLeftPx = Number((state.currentTime * pixelsPerSecond).toFixed(4))
 
-  const updateFrameFromClientX = (clientX: number) => {
-    const ruler = rulerRef.current
-    if (!ruler) {
+  const updateTimeFromClientX = (clientX: number, referenceEl: HTMLElement | null) => {
+    if (!referenceEl) {
       return
     }
-    const rect = ruler.getBoundingClientRect()
+    const rect = referenceEl.getBoundingClientRect()
     const relativeX = Math.max(0, clientX - rect.left)
     const frame = Math.round(relativeX / pixelsPerFrame)
     dispatch({ type: 'SET_CURRENT_FRAME', frame })
@@ -46,14 +84,14 @@ export function TimelinePanel() {
     isScrubbingRef.current = true
     event.currentTarget.setPointerCapture(event.pointerId)
     dispatch({ type: 'SET_PLAYING', isPlaying: false })
-    updateFrameFromClientX(event.clientX)
+    updateTimeFromClientX(event.clientX, rulerRef.current)
   }
 
   const handleRulerPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!isScrubbingRef.current) {
       return
     }
-    updateFrameFromClientX(event.clientX)
+    updateTimeFromClientX(event.clientX, rulerRef.current)
   }
 
   const handleRulerPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -64,6 +102,71 @@ export function TimelinePanel() {
       }
     }
   }
+
+  const rows = useMemo<TimelineRow[]>(() => {
+    const built: TimelineRow[] = []
+    const appendLayerRows = (layer: LayerItem, depth: number) => {
+      const animatedEntries = getLayerAnimatedEntries(layer)
+      const hasAnimated = animatedEntries.length > 0
+      const hasLegacy = !hasAnimated && layer.keyframeTracks.length > 0
+      const hasTracks = hasAnimated || hasLegacy
+
+      built.push({ kind: 'layer', layer, depth, hasTracks })
+
+      if (layer.timelineExpanded) {
+        if (hasAnimated) {
+          for (const entry of animatedEntries) {
+            built.push({
+              kind: 'animated-property',
+              layer,
+              property: entry.property,
+              label: entry.label,
+              keyframes: entry.keyframes,
+              depth,
+            })
+          }
+        } else if (hasLegacy) {
+          for (const track of layer.keyframeTracks) {
+            built.push({ kind: 'legacy-property', layer, track, depth })
+          }
+        }
+      }
+
+      const children = getDirectChildren(activeScene.layers, layer.id)
+      if (children.length > 0 && layer.expanded) {
+        for (const child of children) {
+          appendLayerRows(child, depth + 1)
+        }
+      }
+    }
+
+    for (const topLayer of getTopLevelLayers(activeScene.layers)) {
+      appendLayerRows(topLayer, 0)
+    }
+
+    return built
+  }, [activeScene.layers])
+
+  const majorStep = state.timelineZoom >= 1.5 ? 15 : 30
+  const minorStep = state.timelineZoom >= 1.5 ? 5 : 10
+  const tickFrames = useMemo(() => {
+    const ticks: number[] = []
+    for (let f = 0; f <= activeScene.durationFrames; f += minorStep) {
+      ticks.push(f)
+    }
+    return ticks
+  }, [activeScene.durationFrames, minorStep])
+
+  const canDeleteSelectedKeyframe = useMemo(() => {
+    if (!state.selectedKeyframe) {
+      return false
+    }
+    const target = findLayerById(activeScene.layers, state.selectedKeyframe.layerId)
+    if (!target) {
+      return false
+    }
+    return !isLayerEffectivelyLocked(activeScene.layers, target.id)
+  }, [state.selectedKeyframe, activeScene.layers])
 
   if (state.timelineCollapsed) {
     return (
@@ -85,32 +188,6 @@ export function TimelinePanel() {
         </div>
       </section>
     )
-  }
-
-  const rows: TimelineRow[] = []
-  const appendLayerRows = (layer: LayerItem, depth: number) => {
-    rows.push({ kind: 'layer', layer, depth })
-    if (layer.timelineExpanded && layer.keyframeTracks.length > 0) {
-      for (const track of layer.keyframeTracks) {
-        rows.push({ kind: 'property', layer, track, depth })
-      }
-    }
-    const children = getDirectChildren(activeScene.layers, layer.id)
-    if (children.length > 0 && layer.expanded) {
-      for (const child of children) {
-        appendLayerRows(child, depth + 1)
-      }
-    }
-  }
-  for (const topLayer of getTopLevelLayers(activeScene.layers)) {
-    appendLayerRows(topLayer, 0)
-  }
-
-  const majorStep = state.timelineZoom >= 1.5 ? 15 : 30
-  const minorStep = state.timelineZoom >= 1.5 ? 5 : 10
-  const tickFrames: number[] = []
-  for (let f = 0; f <= activeScene.durationFrames; f += minorStep) {
-    tickFrames.push(f)
   }
 
   return (
@@ -180,12 +257,34 @@ export function TimelinePanel() {
           </span>
           <span className="timeline-frame-meta tabular-nums">
             Frame {state.currentFrame} / {activeScene.durationFrames} ·{' '}
-            {state.currentTime.toFixed(2)}s / {(activeScene.durationFrames / activeScene.fps).toFixed(1)}s ·{' '}
-            {activeScene.fps} fps
+            {state.currentTime.toFixed(2)}s /{' '}
+            {(activeScene.durationFrames / safeFps).toFixed(1)}s · {activeScene.fps} fps
           </span>
         </div>
 
         <div className="timeline-header-right">
+          {state.selectedKeyframe && (
+            <button
+              type="button"
+              className="danger-action-btn"
+              disabled={!canDeleteSelectedKeyframe}
+              aria-label="Delete selected keyframe"
+              onClick={() => {
+                if (!state.selectedKeyframe) {
+                  return
+                }
+                dispatch({
+                  type: 'DELETE_KEYFRAME',
+                  layerId: state.selectedKeyframe.layerId,
+                  property: state.selectedKeyframe.property,
+                  keyframeId: state.selectedKeyframe.keyframeId,
+                })
+              }}
+            >
+              Delete Keyframe
+            </button>
+          )}
+
           <div className="timeline-zoom-group" aria-label="Timeline zoom">
             <button
               type="button"
@@ -244,8 +343,7 @@ export function TimelinePanel() {
             <div className="timeline-corner-cell">Layer / Property</div>
             {rows.map((row) => {
               if (row.kind === 'layer') {
-                const { layer } = row
-                const hasTracks = layer.keyframeTracks.length > 0
+                const { layer, hasTracks } = row
                 const isSelected = state.selectedLayerId === layer.id
                 return (
                   <div
@@ -282,6 +380,21 @@ export function TimelinePanel() {
                     />
                     <LayerKindIcon kind={layer.kind} size={12} />
                     <span className="track-header-label">{layer.name}</span>
+                  </div>
+                )
+              }
+
+              if (row.kind === 'animated-property') {
+                return (
+                  <div
+                    key={`hdr-${row.layer.id}-${row.property}`}
+                    className="timeline-property-row"
+                    style={{ paddingLeft: `${34 + row.depth * 14}px` }}
+                  >
+                    <span className="property-track-label">{row.label}</span>
+                    <span className="property-kf-count tabular-nums">
+                      {row.keyframes.length} kf
+                    </span>
                   </div>
                 )
               }
@@ -326,7 +439,7 @@ export function TimelinePanel() {
               >
                 {tickFrames.map((frame) => {
                   const isMajor = frame % majorStep === 0
-                  const secondsLabel = (frame / activeScene.fps).toFixed(1).replace(/\.0$/, '')
+                  const secondsLabel = (frame / safeFps).toFixed(1).replace(/\.0$/, '')
                   return (
                     <div
                       key={frame}
@@ -375,10 +488,79 @@ export function TimelinePanel() {
                     )
                   }
 
+                  if (row.kind === 'animated-property') {
+                    return (
+                      <div
+                        key={`lane-${row.layer.id}-${row.property}`}
+                        className="timeline-lane-row is-property"
+                        data-track-layer={row.layer.id}
+                        data-track-property={row.property}
+                        onClick={(event) => {
+                          dispatch({ type: 'SELECT_KEYFRAME', selection: null })
+                          dispatch({ type: 'SET_PLAYING', isPlaying: false })
+                          updateTimeFromClientX(event.clientX, event.currentTarget)
+                        }}
+                      >
+                        {row.keyframes.map((kf) => {
+                          const isAtPlayhead = timesMatch(kf.time, state.currentTime)
+                          const isSelectedKf =
+                            state.selectedKeyframe?.layerId === row.layer.id &&
+                            state.selectedKeyframe?.property === row.property &&
+                            state.selectedKeyframe?.keyframeId === kf.id
+                          const leftPx = Number((kf.time * pixelsPerSecond).toFixed(4))
+
+                          return (
+                            <button
+                              key={kf.id}
+                              type="button"
+                              data-keyframe-id={kf.id}
+                              aria-pressed={isSelectedKf}
+                              className={`keyframe-diamond ${isAtPlayhead ? 'is-active' : ''} ${
+                                isSelectedKf ? 'is-selected-kf' : ''
+                              }`}
+                              style={{ left: `${leftPx}px` }}
+                              title={`${row.layer.name} · ${row.label} @ ${kf.time.toFixed(2)}s (${kf.easing})`}
+                              aria-label={`${row.label} keyframe at ${kf.time.toFixed(2)}s`}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                dispatch({ type: 'SET_PLAYING', isPlaying: false })
+                                dispatch({ type: 'SET_CURRENT_TIME', time: kf.time })
+                                dispatch({
+                                  type: 'SELECT_KEYFRAME',
+                                  selection: {
+                                    layerId: row.layer.id,
+                                    property: row.property,
+                                    keyframeId: kf.id,
+                                  },
+                                })
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Delete' || event.key === 'Backspace') {
+                                  event.preventDefault()
+                                  event.stopPropagation()
+                                  dispatch({
+                                    type: 'DELETE_KEYFRAME',
+                                    layerId: row.layer.id,
+                                    property: row.property,
+                                    keyframeId: kf.id,
+                                  })
+                                }
+                              }}
+                            />
+                          )
+                        })}
+                      </div>
+                    )
+                  }
+
                   return (
                     <div
                       key={`lane-${row.layer.id}-${row.track.id}`}
                       className="timeline-lane-row is-property"
+                      onClick={(event) => {
+                        dispatch({ type: 'SET_PLAYING', isPlaying: false })
+                        updateTimeFromClientX(event.clientX, event.currentTarget)
+                      }}
                     >
                       {row.track.frames.map((frame) => {
                         const isAtPlayhead = frame === state.currentFrame

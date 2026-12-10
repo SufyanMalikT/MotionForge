@@ -4,12 +4,13 @@ import type {
   AnimationObject,
   AnimationObjectType,
   AnimationScene,
+  PropertyTrackMap,
 } from '../../types/animation'
 import type { KeyframeTrack, LayerItem, LayerKind, SceneItem } from '../../types/workspace'
 import { isSupportedHexColor } from './interpolation'
 import { frameToSeconds, getFrameCount, secondsToFrame } from './time'
 
-const PROPERTY_LABELS: Record<string, string> = {
+export const ANIMATABLE_PROPERTY_LABELS: Record<string, string> = {
   'position.x': 'Position X',
   'position.y': 'Position Y',
   'scale.x': 'Scale X',
@@ -60,7 +61,7 @@ function inferTrackColor(kind: LayerKind, index: number): string {
   }
 }
 
-function inferAnimationObjectType(layer: LayerItem): AnimationObjectType {
+export function inferAnimationObjectType(layer: LayerItem): AnimationObjectType {
   if (layer.animationObjectType) {
     return layer.animationObjectType
   }
@@ -105,6 +106,25 @@ function inferGeometry(layer: LayerItem, scene: SceneItem): AnimationGeometryPro
   }
 }
 
+export function buildKeyframeTracksFromAnimatedProperties(
+  objectId: string,
+  animatedProperties: PropertyTrackMap | undefined,
+  sceneFps: number,
+): KeyframeTrack[] {
+  if (!animatedProperties) {
+    return []
+  }
+  const safeFps = Math.max(1, sceneFps)
+  return Object.entries(animatedProperties)
+    .filter(([, keyframes]) => Array.isArray(keyframes) && keyframes.length > 0)
+    .map(([property, keyframes]) => ({
+      id: `kf-${objectId}-${property}`,
+      property,
+      label: ANIMATABLE_PROPERTY_LABELS[property] ?? property,
+      frames: (keyframes ?? []).map((kf) => secondsToFrame(kf.time, safeFps, 'round')),
+    }))
+}
+
 export function animationObjectToWorkspaceLayer(
   obj: AnimationObject,
   sceneFps: number,
@@ -114,14 +134,11 @@ export function animationObjectToWorkspaceLayer(
   const kind = inferLayerKind(obj)
   const init = obj.initialProperties
 
-  const keyframeTracks: KeyframeTrack[] = Object.entries(obj.animatedProperties)
-    .filter(([, keyframes]) => Array.isArray(keyframes) && keyframes.length > 0)
-    .map(([property, keyframes]) => ({
-      id: `kf-${obj.id}-${property}`,
-      property,
-      label: PROPERTY_LABELS[property] ?? property,
-      frames: (keyframes ?? []).map((kf) => secondsToFrame(kf.time, sceneFps, 'round')),
-    }))
+  const keyframeTracks = buildKeyframeTracksFromAnimatedProperties(
+    obj.id,
+    obj.animatedProperties,
+    sceneFps,
+  )
 
   return {
     id: obj.id,
@@ -237,6 +254,70 @@ export function workspaceLayerToAnimationObject(
     },
     animatedProperties: layer.animatedProperties ?? {},
   }
+}
+
+export function applyAnimationObjectToWorkspaceLayer(
+  layer: LayerItem,
+  animObject: AnimationObject,
+  sceneFps: number,
+  options?: { expandTimelineIfAnimated?: boolean },
+): LayerItem {
+  const init = animObject.initialProperties
+  const nextTracks = buildKeyframeTracksFromAnimatedProperties(
+    layer.id,
+    animObject.animatedProperties,
+    sceneFps,
+  )
+  const hadAnimatedTracks = Boolean(
+    layer.animatedProperties && Object.keys(layer.animatedProperties).length > 0,
+  )
+  const hasAnimatedTracks = nextTracks.length > 0
+
+  return {
+    ...layer,
+    animationObjectType: animObject.type,
+    transform: {
+      x: init.position.x,
+      y: init.position.y,
+      scaleX: init.scale.x,
+      scaleY: init.scale.y,
+      rotation: init.rotation,
+      opacity: init.opacity,
+    },
+    appearance: {
+      ...layer.appearance,
+      fillColor: init.fill,
+      strokeColor: init.stroke,
+      strokeWidth: init.strokeWidth,
+    },
+    ...(init.text ? { typography: { ...init.text } } : {}),
+    animatedProperties: animObject.animatedProperties,
+    keyframeTracks: nextTracks,
+    timelineExpanded:
+      options?.expandTimelineIfAnimated && !hadAnimatedTracks && hasAnimatedTracks
+        ? true
+        : layer.timelineExpanded,
+  }
+}
+
+export function collectSceneLayerKeyframeIds(scene: SceneItem): Set<string> {
+  const ids = new Set<string>()
+  for (const layer of flattenLayersInOrder(scene.layers)) {
+    if (!layer.animatedProperties) {
+      continue
+    }
+    for (const track of Object.values(layer.animatedProperties)) {
+      if (!Array.isArray(track)) {
+        continue
+      }
+      for (const kf of track) {
+        if (kf.id) {
+          ids.add(kf.id)
+        }
+      }
+    }
+  }
+  return ids
 }
 
 export function workspaceSceneToAnimationScene(scene: SceneItem): AnimationScene {

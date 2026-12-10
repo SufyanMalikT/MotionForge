@@ -28,12 +28,12 @@ export function StageViewport() {
     }
 
     const computeScale = () => {
-      const padding = 48
-      const availableWidth = Math.max(160, host.clientWidth - padding)
-      const availableHeight = Math.max(90, host.clientHeight - padding)
+      const padding = host.clientWidth < 480 || host.clientHeight < 280 ? 24 : 48
+      const availableWidth = Math.max(80, host.clientWidth - padding)
+      const availableHeight = Math.max(45, host.clientHeight - padding)
       const scaleX = availableWidth / activeScene.width
       const scaleY = availableHeight / activeScene.height
-      setFitScale(Math.max(0.1, Math.min(scaleX, scaleY)))
+      setFitScale(Math.max(0.05, Math.min(scaleX, scaleY)))
     }
 
     computeScale()
@@ -149,6 +149,7 @@ export function StageViewport() {
           style={{
             width: `${frameWidth}px`,
             height: `${frameHeight}px`,
+            aspectRatio: `${activeScene.width} / ${activeScene.height}`,
           }}
         >
           <AnimationSvgRenderer

@@ -1,4 +1,20 @@
+import {
+  deleteKeyframeById,
+  findKeyframeAtTime,
+  findKeyframeById,
+  getPropertyTrackKeyframes,
+  hasAnimatedKeyframes,
+  setObjectInitialProperty,
+  updateKeyframeById,
+  upsertKeyframe,
+} from '../engine/animation/keyframeOperations'
 import { frameToSeconds, secondsToFrame } from '../engine/animation/time'
+import {
+  applyAnimationObjectToWorkspaceLayer,
+  collectSceneLayerKeyframeIds,
+  workspaceLayerToAnimationObject,
+} from '../engine/animation/workspaceAdapter'
+import type { AnimatableProperty, EasingType, KeyframeValue } from '../types/animation'
 import type {
   LayerAppearance,
   LayerItem,
@@ -6,6 +22,7 @@ import type {
   LayerTypography,
   PreviewQuality,
   SceneItem,
+  SelectedKeyframeRef,
   TopMenuId,
   WorkspaceLayoutPreset,
   WorkspaceState,
@@ -14,12 +31,15 @@ import {
   findLayerById,
   flattenLayersInOrder,
   isLayerEffectivelyLocked,
+  removeLayerById,
   updateLayerById,
 } from './layerTree'
 
 export type WorkspaceAction =
   | { type: 'SELECT_SCENE'; sceneId: string }
   | { type: 'SELECT_LAYER'; layerId: string | null }
+  | { type: 'SELECT_KEYFRAME'; selection: SelectedKeyframeRef | null }
+  | { type: 'DELETE_LAYER'; layerId: string }
   | { type: 'TOGGLE_LAYER_VISIBLE'; layerId: string }
   | { type: 'TOGGLE_LAYER_LOCKED'; layerId: string }
   | { type: 'TOGGLE_LAYER_EXPANDED'; layerId: string }
@@ -27,6 +47,38 @@ export type WorkspaceAction =
   | { type: 'UPDATE_LAYER_TRANSFORM'; layerId: string; patch: Partial<LayerTransform> }
   | { type: 'UPDATE_LAYER_APPEARANCE'; layerId: string; patch: Partial<LayerAppearance> }
   | { type: 'UPDATE_LAYER_TYPOGRAPHY'; layerId: string; patch: Partial<LayerTypography> }
+  | {
+      type: 'EDIT_ANIMATABLE_PROPERTY'
+      layerId: string
+      property: AnimatableProperty
+      value: KeyframeValue
+    }
+  | {
+      type: 'UPSERT_KEYFRAME'
+      layerId: string
+      property: AnimatableProperty
+      time: number
+      value: KeyframeValue
+      easing?: EasingType
+      selectKeyframe?: boolean
+    }
+  | {
+      type: 'UPDATE_KEYFRAME'
+      layerId: string
+      property: AnimatableProperty
+      keyframeId: string
+      patch: {
+        time?: number
+        value?: KeyframeValue
+        easing?: EasingType
+      }
+    }
+  | {
+      type: 'DELETE_KEYFRAME'
+      layerId: string
+      property: AnimatableProperty
+      keyframeId: string
+    }
   | { type: 'SET_CURRENT_FRAME'; frame: number }
   | { type: 'SET_CURRENT_TIME'; time: number }
   | { type: 'SYNC_PLAYBACK'; time: number; isPlaying: boolean }
@@ -44,6 +96,14 @@ export type WorkspaceAction =
   | { type: 'TOGGLE_LEFT_PANEL' }
   | { type: 'TOGGLE_RIGHT_PANEL' }
   | { type: 'TOGGLE_TIMELINE_PANEL' }
+  | {
+      type: 'SET_NARROW_VIEWPORT'
+      isNarrow: boolean
+      restorePanels?: {
+        leftPanelCollapsed: boolean
+        rightPanelCollapsed: boolean
+      }
+    }
   | { type: 'SET_ACTIVE_MENU'; menu: TopMenuId | null }
 
 export function getActiveScene(state: WorkspaceState): SceneItem {
@@ -96,6 +156,7 @@ function clampTime(time: number, durationSeconds: number): number {
 export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): WorkspaceState {
   const activeScene = getActiveScene(state)
   const safeFps = Math.max(1, activeScene.fps)
+  const sceneDuration = getSceneDurationSeconds(activeScene)
 
   switch (action.type) {
     case 'SELECT_SCENE': {
@@ -112,6 +173,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         ...state,
         activeSceneId: nextScene.id,
         selectedLayerId: firstEditableLayer ? firstEditableLayer.id : null,
+        selectedKeyframe: null,
         currentTime: 0,
         currentFrame: 0,
         isPlaying: false,
@@ -123,15 +185,77 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         return {
           ...state,
           selectedLayerId: null,
+          selectedKeyframe: null,
         }
       }
       const exists = findLayerById(activeScene.layers, action.layerId)
       if (!exists) {
         return state
       }
+      const keepKeyframe =
+        state.selectedKeyframe && state.selectedKeyframe.layerId === exists.id
+          ? state.selectedKeyframe
+          : null
       return {
         ...state,
         selectedLayerId: exists.id,
+        selectedKeyframe: keepKeyframe,
+      }
+    }
+
+    case 'SELECT_KEYFRAME': {
+      if (action.selection === null) {
+        return {
+          ...state,
+          selectedKeyframe: null,
+        }
+      }
+      const targetLayer = findLayerById(activeScene.layers, action.selection.layerId)
+      if (!targetLayer) {
+        return state
+      }
+      const animObj = workspaceLayerToAnimationObject(targetLayer, activeScene)
+      const kf = findKeyframeById(
+        animObj,
+        action.selection.property,
+        action.selection.keyframeId,
+      )
+      if (!kf) {
+        return state
+      }
+      return {
+        ...state,
+        selectedLayerId: targetLayer.id,
+        selectedKeyframe: { ...action.selection },
+      }
+    }
+
+    case 'DELETE_LAYER': {
+      const targetLayer = findLayerById(activeScene.layers, action.layerId)
+      if (!targetLayer) {
+        return state
+      }
+      const nextLayers = removeLayerById(activeScene.layers, action.layerId)
+      if (nextLayers === activeScene.layers) {
+        return state
+      }
+      const nextScenes = state.scenes.map((scene) =>
+        scene.id === activeScene.id ? { ...scene, layers: nextLayers } : scene,
+      )
+      const nextSelectedLayerId =
+        state.selectedLayerId && findLayerById(nextLayers, state.selectedLayerId)
+          ? state.selectedLayerId
+          : null
+      const nextSelectedKeyframe =
+        state.selectedKeyframe && findLayerById(nextLayers, state.selectedKeyframe.layerId)
+          ? state.selectedKeyframe
+          : null
+
+      return {
+        ...state,
+        scenes: nextScenes,
+        selectedLayerId: nextSelectedLayerId,
+        selectedKeyframe: nextSelectedKeyframe,
       }
     }
 
@@ -221,6 +345,142 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
             },
           }
         }),
+      }
+    }
+
+    case 'EDIT_ANIMATABLE_PROPERTY': {
+      const targetLayer = findLayerById(activeScene.layers, action.layerId)
+      if (!targetLayer || isLayerEffectivelyLocked(activeScene.layers, action.layerId)) {
+        return state
+      }
+      const animObj = workspaceLayerToAnimationObject(targetLayer, activeScene)
+      let nextAnimObj = animObj
+
+      if (hasAnimatedKeyframes(animObj, action.property)) {
+        const track = getPropertyTrackKeyframes(animObj, action.property)
+        const existingAtPlayhead = findKeyframeAtTime(track, state.currentTime)
+        if (!existingAtPlayhead) {
+          return state
+        }
+        const upsertResult = upsertKeyframe({
+          object: animObj,
+          property: action.property,
+          time: existingAtPlayhead.time,
+          value: action.value,
+          sceneDuration,
+        })
+        if (!upsertResult.ok) {
+          return state
+        }
+        nextAnimObj = upsertResult.value.object
+      } else {
+        const initResult = setObjectInitialProperty(animObj, action.property, action.value)
+        if (!initResult.ok) {
+          return state
+        }
+        nextAnimObj = initResult.value
+      }
+
+      return {
+        ...state,
+        scenes: updateActiveSceneLayer(state, action.layerId, (layer) =>
+          applyAnimationObjectToWorkspaceLayer(layer, nextAnimObj, safeFps),
+        ),
+      }
+    }
+
+    case 'UPSERT_KEYFRAME': {
+      const targetLayer = findLayerById(activeScene.layers, action.layerId)
+      if (!targetLayer || isLayerEffectivelyLocked(activeScene.layers, action.layerId)) {
+        return state
+      }
+      const animObj = workspaceLayerToAnimationObject(targetLayer, activeScene)
+      const existingIds = collectSceneLayerKeyframeIds(activeScene)
+      const result = upsertKeyframe({
+        object: animObj,
+        property: action.property,
+        time: action.time,
+        value: action.value,
+        easing: action.easing,
+        sceneDuration,
+        existingIds,
+      })
+      if (!result.ok) {
+        return state
+      }
+
+      const nextSelectedKeyframe: SelectedKeyframeRef | null =
+        action.selectKeyframe === false
+          ? state.selectedKeyframe
+          : {
+              layerId: action.layerId,
+              property: action.property,
+              keyframeId: result.value.keyframe.id,
+            }
+
+      return {
+        ...state,
+        scenes: updateActiveSceneLayer(state, action.layerId, (layer) =>
+          applyAnimationObjectToWorkspaceLayer(layer, result.value.object, safeFps, {
+            expandTimelineIfAnimated: true,
+          }),
+        ),
+        selectedLayerId: action.selectKeyframe === false ? state.selectedLayerId : action.layerId,
+        selectedKeyframe: nextSelectedKeyframe,
+      }
+    }
+
+    case 'UPDATE_KEYFRAME': {
+      const targetLayer = findLayerById(activeScene.layers, action.layerId)
+      if (!targetLayer || isLayerEffectivelyLocked(activeScene.layers, action.layerId)) {
+        return state
+      }
+      const animObj = workspaceLayerToAnimationObject(targetLayer, activeScene)
+      const result = updateKeyframeById({
+        object: animObj,
+        property: action.property,
+        keyframeId: action.keyframeId,
+        patch: action.patch,
+        sceneDuration,
+      })
+      if (!result.ok) {
+        return state
+      }
+      return {
+        ...state,
+        scenes: updateActiveSceneLayer(state, action.layerId, (layer) =>
+          applyAnimationObjectToWorkspaceLayer(layer, result.value.object, safeFps),
+        ),
+      }
+    }
+
+    case 'DELETE_KEYFRAME': {
+      const targetLayer = findLayerById(activeScene.layers, action.layerId)
+      if (!targetLayer || isLayerEffectivelyLocked(activeScene.layers, action.layerId)) {
+        return state
+      }
+      const animObj = workspaceLayerToAnimationObject(targetLayer, activeScene)
+      const result = deleteKeyframeById({
+        object: animObj,
+        property: action.property,
+        keyframeId: action.keyframeId,
+      })
+      if (!result.ok) {
+        return state
+      }
+
+      const clearSelected =
+        state.selectedKeyframe &&
+        state.selectedKeyframe.layerId === action.layerId &&
+        state.selectedKeyframe.property === action.property &&
+        state.selectedKeyframe.keyframeId === action.keyframeId
+
+      return {
+        ...state,
+        scenes: updateActiveSceneLayer(state, action.layerId, (layer) =>
+          applyAnimationObjectToWorkspaceLayer(layer, result.value, safeFps),
+        ),
+        selectedKeyframe: clearSelected ? null : state.selectedKeyframe,
       }
     }
 
@@ -362,29 +622,72 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return {
         ...state,
         layoutPreset: action.preset,
-        leftPanelCollapsed: false,
+        leftPanelCollapsed: state.isNarrowViewport ? true : false,
         rightPanelCollapsed: false,
         timelineCollapsed: false,
       }
     }
 
-    case 'TOGGLE_LEFT_PANEL':
+    case 'TOGGLE_LEFT_PANEL': {
+      const nextLeftCollapsed = !state.leftPanelCollapsed
+      if (state.isNarrowViewport && !nextLeftCollapsed) {
+        return {
+          ...state,
+          leftPanelCollapsed: false,
+          rightPanelCollapsed: true,
+        }
+      }
       return {
         ...state,
-        leftPanelCollapsed: !state.leftPanelCollapsed,
+        leftPanelCollapsed: nextLeftCollapsed,
       }
+    }
 
-    case 'TOGGLE_RIGHT_PANEL':
+    case 'TOGGLE_RIGHT_PANEL': {
+      const nextRightCollapsed = !state.rightPanelCollapsed
+      if (state.isNarrowViewport && !nextRightCollapsed) {
+        return {
+          ...state,
+          rightPanelCollapsed: false,
+          leftPanelCollapsed: true,
+        }
+      }
       return {
         ...state,
-        rightPanelCollapsed: !state.rightPanelCollapsed,
+        rightPanelCollapsed: nextRightCollapsed,
       }
+    }
 
     case 'TOGGLE_TIMELINE_PANEL':
       return {
         ...state,
         timelineCollapsed: !state.timelineCollapsed,
       }
+
+    case 'SET_NARROW_VIEWPORT': {
+      if (action.isNarrow) {
+        if (!state.leftPanelCollapsed && !state.rightPanelCollapsed) {
+          return {
+            ...state,
+            isNarrowViewport: true,
+            leftPanelCollapsed: true,
+            rightPanelCollapsed: false,
+          }
+        }
+        return state.isNarrowViewport ? state : { ...state, isNarrowViewport: true }
+      }
+
+      if (action.restorePanels) {
+        return {
+          ...state,
+          isNarrowViewport: false,
+          leftPanelCollapsed: action.restorePanels.leftPanelCollapsed,
+          rightPanelCollapsed: action.restorePanels.rightPanelCollapsed,
+        }
+      }
+
+      return state.isNarrowViewport ? { ...state, isNarrowViewport: false } : state
+    }
 
     case 'SET_ACTIVE_MENU':
       return {

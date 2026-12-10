@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useReducer,
@@ -14,7 +15,13 @@ import { getDesktopRuntimeInfo, type RuntimeEnvironmentInfo } from '../services/
 import type { LayerItem, SceneItem, WorkspaceState } from '../types/workspace'
 import { initialWorkspaceState } from './initialWorkspaceState'
 import { findLayerById } from './layerTree'
-import { getActiveScene, workspaceReducer, type WorkspaceAction } from './workspaceReducer'
+import {
+  canRedoHistory,
+  canUndoHistory,
+  createInitialHistoryState,
+  workspaceHistoryReducer,
+} from './workspaceHistory'
+import { getActiveScene, type WorkspaceAction } from './workspaceReducer'
 
 interface WorkspaceContextValue {
   state: WorkspaceState
@@ -22,12 +29,79 @@ interface WorkspaceContextValue {
   activeScene: SceneItem
   selectedLayer: LayerItem | null
   runtimeInfo: RuntimeEnvironmentInfo
+  canUndo: boolean
+  canRedo: boolean
+  undoCount: number
+  redoCount: number
+  undo: () => void
+  redo: () => void
+  beginHistoryTransaction: (key: string) => void
+  commitHistoryTransaction: (key?: string) => void
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
 
+export const NARROW_WORKSPACE_BREAKPOINT_PX = 960
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false
+  }
+  if (target.isContentEditable) {
+    return true
+  }
+  const tagName = target.tagName.toLowerCase()
+  if (tagName === 'textarea' || tagName === 'select') {
+    return true
+  }
+  if (tagName === 'input') {
+    const inputType = (target as HTMLInputElement).type.toLowerCase()
+    const nonTextTypes = new Set([
+      'button',
+      'submit',
+      'reset',
+      'checkbox',
+      'radio',
+      'range',
+      'color',
+    ])
+    return !nonTextTypes.has(inputType)
+  }
+  return false
+}
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
-  const [state, dispatch] = useReducer(workspaceReducer, initialWorkspaceState)
+  const [historyState, historyDispatch] = useReducer(
+    workspaceHistoryReducer,
+    undefined,
+    () => createInitialHistoryState(initialWorkspaceState),
+  )
+  const state = historyState.present
+  const canUndo = canUndoHistory(historyState)
+  const canRedo = canRedoHistory(historyState)
+  const undoCount = historyState.past.length
+  const redoCount = historyState.future.length
+
+  const dispatch = useCallback<Dispatch<WorkspaceAction>>((action) => {
+    historyDispatch({ type: 'WORKSPACE_ACTION', action })
+  }, [])
+
+  const undo = useCallback(() => {
+    historyDispatch({ type: 'UNDO' })
+  }, [])
+
+  const redo = useCallback(() => {
+    historyDispatch({ type: 'REDO' })
+  }, [])
+
+  const beginHistoryTransaction = useCallback((key: string) => {
+    historyDispatch({ type: 'BEGIN_HISTORY_TRANSACTION', key })
+  }, [])
+
+  const commitHistoryTransaction = useCallback((key?: string) => {
+    historyDispatch({ type: 'COMMIT_HISTORY_TRANSACTION', key })
+  }, [])
+
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeEnvironmentInfo>({
     version: 'Loading...',
     isElectronRuntime: false,
@@ -40,6 +114,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const controllerRef = useRef<PlaybackController | null>(null)
   const prevSceneIdRef = useRef<string>(activeScene.id)
+  const wasNarrowRef = useRef<boolean>(false)
+  const savedDesktopPanelsRef = useRef<{
+    leftPanelCollapsed: boolean
+    rightPanelCollapsed: boolean
+  } | null>(null)
+  const panelStateRef = useRef({
+    leftPanelCollapsed: state.leftPanelCollapsed,
+    rightPanelCollapsed: state.rightPanelCollapsed,
+  })
+  panelStateRef.current = {
+    leftPanelCollapsed: state.leftPanelCollapsed,
+    rightPanelCollapsed: state.rightPanelCollapsed,
+  }
 
   useEffect(() => {
     let active = true
@@ -52,6 +139,68 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       active = false
     }
   }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return
+    }
+
+    const syncViewportMode = () => {
+      const isNarrow = window.innerWidth <= NARROW_WORKSPACE_BREAKPOINT_PX
+      if (isNarrow && !wasNarrowRef.current) {
+        wasNarrowRef.current = true
+        savedDesktopPanelsRef.current = { ...panelStateRef.current }
+        dispatch({ type: 'SET_NARROW_VIEWPORT', isNarrow: true })
+      } else if (!isNarrow && wasNarrowRef.current) {
+        wasNarrowRef.current = false
+        const restorePanels = savedDesktopPanelsRef.current ?? undefined
+        savedDesktopPanelsRef.current = null
+        dispatch({
+          type: 'SET_NARROW_VIEWPORT',
+          isNarrow: false,
+          restorePanels,
+        })
+      }
+    }
+
+    syncViewportMode()
+    window.addEventListener('resize', syncViewportMode)
+    return () => {
+      window.removeEventListener('resize', syncViewportMode)
+    }
+  }, [dispatch])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey) {
+        return
+      }
+      if (!(event.ctrlKey || event.metaKey)) {
+        return
+      }
+      if (isEditableKeyboardTarget(event.target)) {
+        return
+      }
+
+      const key = event.key.toLowerCase()
+      if (key === 'z' && !event.shiftKey) {
+        event.preventDefault()
+        undo()
+      } else if ((key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey)) {
+        event.preventDefault()
+        redo()
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [undo, redo])
 
   useEffect(() => {
     const controller = new PlaybackController({
@@ -127,6 +276,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         activeScene,
         selectedLayer,
         runtimeInfo,
+        canUndo,
+        canRedo,
+        undoCount,
+        redoCount,
+        undo,
+        redo,
+        beginHistoryTransaction,
+        commitHistoryTransaction,
       }}
     >
       {children}

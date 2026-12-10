@@ -1,4 +1,5 @@
 import type {
+  AnimatableProperty,
   AnimationGeometryProperties,
   AnimationObjectType,
   PropertyTrackMap,
@@ -46,6 +47,12 @@ export interface KeyframeTrack {
   frames: number[]
 }
 
+export interface SelectedKeyframeRef {
+  layerId: string
+  property: AnimatableProperty
+  keyframeId: string
+}
+
 export interface LayerItem {
   id: string
   name: string
@@ -83,6 +90,7 @@ export interface WorkspaceState {
   scenes: SceneItem[]
   activeSceneId: string
   selectedLayerId: string | null
+  selectedKeyframe: SelectedKeyframeRef | null
   currentTime: number
   currentFrame: number
   isPlaying: boolean
@@ -95,5 +103,6 @@ export interface WorkspaceState {
   leftPanelCollapsed: boolean
   rightPanelCollapsed: boolean
   timelineCollapsed: boolean
+  isNarrowViewport: boolean
   activeMenu: TopMenuId | null
 }
