@@ -3,6 +3,8 @@ import {
   CREATABLE_OBJECT_METADATA,
   CREATABLE_OBJECT_TYPES,
 } from '../../engine/animation/objectFactory'
+import { isGroupLayer } from '../../state/layerOperations'
+import { findLayerById, isLayerEffectivelyLocked } from '../../state/layerTree'
 import { formatTimecode, useWorkspace } from '../../state/workspaceContext'
 import type { PreviewQuality, TopMenuId, WorkspaceLayoutPreset } from '../../types/workspace'
 import {
@@ -33,9 +35,33 @@ interface MenuEntry {
 }
 
 export function TopToolbar() {
-  const { state, dispatch, activeScene, runtimeInfo, canUndo, canRedo, undo, redo } =
-    useWorkspace()
+  const {
+    state,
+    dispatch,
+    activeScene,
+    selectedLayer,
+    selectedLayerIds,
+    runtimeInfo,
+    canUndo,
+    canRedo,
+    undo,
+    redo,
+  } = useWorkspace()
   const menuContainerRef = useRef<HTMLDivElement>(null)
+  const selectedLayerLocked = selectedLayer
+    ? isLayerEffectivelyLocked(activeScene.layers, selectedLayer.id)
+    : false
+  const canGroupSelection = selectedLayerIds.some((id) => {
+    const layer = findLayerById(activeScene.layers, id)
+    return (
+      layer !== null &&
+      layer.kind !== 'backdrop' &&
+      !isLayerEffectivelyLocked(activeScene.layers, id)
+    )
+  })
+  const canUngroupSelection = Boolean(
+    selectedLayer && isGroupLayer(selectedLayer) && !selectedLayerLocked,
+  )
 
   useEffect(() => {
     if (!state.activeMenu) {
@@ -82,7 +108,56 @@ export function TopToolbar() {
     edit: [
       { id: 'undo', label: 'Undo', shortcut: 'Ctrl+Z', disabled: !canUndo, onSelect: undo },
       { id: 'redo', label: 'Redo', shortcut: 'Ctrl+Y', disabled: !canRedo, onSelect: redo },
-      { id: 'deselect', label: 'Deselect Layer', onSelect: () => dispatch({ type: 'SELECT_LAYER', layerId: null }) },
+      {
+        id: 'duplicate-layer',
+        label: 'Duplicate Layer',
+        shortcut: 'Ctrl+D',
+        disabled: !selectedLayer,
+        onSelect: () => {
+          if (selectedLayer) {
+            dispatch({ type: 'DUPLICATE_LAYER', layerId: selectedLayer.id })
+          }
+        },
+      },
+      {
+        id: 'group-layers',
+        label: 'Group Layers',
+        shortcut: 'Ctrl+G',
+        disabled: !canGroupSelection,
+        onSelect: () => {
+          if (canGroupSelection) {
+            dispatch({ type: 'GROUP_LAYERS', layerIds: selectedLayerIds })
+          }
+        },
+      },
+      {
+        id: 'ungroup-layer',
+        label: 'Ungroup Layer',
+        shortcut: 'Ctrl+Shift+G',
+        disabled: !canUngroupSelection,
+        onSelect: () => {
+          if (selectedLayer && canUngroupSelection) {
+            dispatch({ type: 'UNGROUP_LAYER', layerId: selectedLayer.id })
+          }
+        },
+      },
+      {
+        id: 'delete-layer',
+        label: 'Delete Layer',
+        shortcut: 'Del',
+        disabled: !selectedLayer || selectedLayerLocked,
+        onSelect: () => {
+          if (selectedLayer && !selectedLayerLocked) {
+            dispatch({ type: 'DELETE_LAYER', layerId: selectedLayer.id })
+          }
+        },
+      },
+      {
+        id: 'deselect',
+        label: 'Deselect Layer',
+        disabled: !selectedLayer,
+        onSelect: () => dispatch({ type: 'SELECT_LAYER', layerId: null }),
+      },
     ],
     view: [
       {
@@ -132,7 +207,7 @@ export function TopToolbar() {
       }
     }),
     help: [
-      { id: 'phase-info', label: 'Phase 4A · Object Creation', disabled: true },
+      { id: 'phase-info', label: 'Phase 4A · Studio Editor', disabled: true },
       {
         id: 'runtime-info',
         label: `${runtimeInfo.isElectronRuntime ? 'Electron Desktop' : 'Browser Preview'} · v${runtimeInfo.version}`,

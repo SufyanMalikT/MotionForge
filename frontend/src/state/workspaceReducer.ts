@@ -38,6 +38,14 @@ import type {
   WorkspaceState,
 } from '../types/workspace'
 import {
+  duplicateLayerInScene,
+  groupLayersInScene,
+  renameLayerInTree,
+  reorderLayerInScene,
+  ungroupLayerInScene,
+  type LayerDropPosition,
+} from './layerOperations'
+import {
   findLayerById,
   flattenLayersInOrder,
   isLayerEffectivelyLocked,
@@ -47,10 +55,25 @@ import {
 
 export type WorkspaceAction =
   | { type: 'SELECT_SCENE'; sceneId: string }
-  | { type: 'SELECT_LAYER'; layerId: string | null }
+  | {
+      type: 'SELECT_LAYER'
+      layerId: string | null
+      mode?: 'replace' | 'toggle' | 'range'
+      visibleOrderIds?: string[]
+    }
   | { type: 'SELECT_KEYFRAME'; selection: SelectedKeyframeRef | null }
   | { type: 'CREATE_OBJECT'; objectType: CreatableObjectType }
+  | { type: 'RENAME_LAYER'; layerId: string; name: string }
+  | { type: 'DUPLICATE_LAYER'; layerId: string }
   | { type: 'DELETE_LAYER'; layerId: string }
+  | {
+      type: 'REORDER_LAYER'
+      sourceLayerId: string
+      targetLayerId: string
+      position: LayerDropPosition
+    }
+  | { type: 'GROUP_LAYERS'; layerIds?: string[]; groupName?: string }
+  | { type: 'UNGROUP_LAYER'; layerId: string }
   | { type: 'TOGGLE_LAYER_VISIBLE'; layerId: string }
   | { type: 'TOGGLE_LAYER_LOCKED'; layerId: string }
   | { type: 'TOGGLE_LAYER_EXPANDED'; layerId: string }
@@ -194,6 +217,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         ...state,
         activeSceneId: nextScene.id,
         selectedLayerId: firstEditableLayer ? firstEditableLayer.id : null,
+        selectedLayerIds: firstEditableLayer ? [firstEditableLayer.id] : [],
         selectedKeyframe: null,
         currentTime: 0,
         currentFrame: 0,
@@ -206,6 +230,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         return {
           ...state,
           selectedLayerId: null,
+          selectedLayerIds: [],
           selectedKeyframe: null,
         }
       }
@@ -213,13 +238,67 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       if (!exists) {
         return state
       }
+
+      const prevIds =
+        state.selectedLayerIds ?? (state.selectedLayerId ? [state.selectedLayerId] : [])
+      const mode = action.mode ?? 'replace'
+
+      let nextIds: string[]
+      let nextPrimaryId: string | null
+
+      if (mode === 'toggle') {
+        if (prevIds.includes(exists.id)) {
+          nextIds = prevIds.filter((id) => id !== exists.id)
+          nextPrimaryId =
+            state.selectedLayerId === exists.id
+              ? (nextIds[nextIds.length - 1] ?? null)
+              : state.selectedLayerId
+        } else {
+          nextIds = [...prevIds, exists.id]
+          nextPrimaryId = exists.id
+        }
+      } else if (mode === 'range' && state.selectedLayerId) {
+        const orderIds =
+          action.visibleOrderIds ??
+          flattenLayersInOrder(activeScene.layers).map((layer) => layer.id)
+        const anchorIndex = orderIds.indexOf(state.selectedLayerId)
+        const targetIndex = orderIds.indexOf(exists.id)
+        if (anchorIndex !== -1 && targetIndex !== -1) {
+          const start = Math.min(anchorIndex, targetIndex)
+          const end = Math.max(anchorIndex, targetIndex)
+          nextIds = orderIds.slice(start, end + 1)
+          nextPrimaryId = exists.id
+        } else {
+          nextIds = [exists.id]
+          nextPrimaryId = exists.id
+        }
+      } else {
+        nextIds = [exists.id]
+        nextPrimaryId = exists.id
+      }
+
       const keepKeyframe =
-        state.selectedKeyframe && state.selectedKeyframe.layerId === exists.id
+        nextPrimaryId !== null &&
+        state.selectedKeyframe &&
+        state.selectedKeyframe.layerId === nextPrimaryId
           ? state.selectedKeyframe
           : null
+
+      const sameList =
+        prevIds.length === nextIds.length &&
+        prevIds.every((id, index) => id === nextIds[index])
+      if (
+        state.selectedLayerId === nextPrimaryId &&
+        sameList &&
+        state.selectedKeyframe === keepKeyframe
+      ) {
+        return state
+      }
+
       return {
         ...state,
-        selectedLayerId: exists.id,
+        selectedLayerId: nextPrimaryId,
+        selectedLayerIds: nextIds,
         selectedKeyframe: keepKeyframe,
       }
     }
@@ -247,6 +326,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return {
         ...state,
         selectedLayerId: targetLayer.id,
+        selectedLayerIds: [targetLayer.id],
         selectedKeyframe: { ...action.selection },
       }
     }
@@ -268,6 +348,37 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         ...state,
         scenes: nextScenes,
         selectedLayerId: newLayer.id,
+        selectedLayerIds: [newLayer.id],
+        selectedKeyframe: null,
+        activeMenu: null,
+      }
+    }
+
+    case 'RENAME_LAYER': {
+      const nextLayers = renameLayerInTree(activeScene.layers, action.layerId, action.name)
+      if (nextLayers === activeScene.layers) {
+        return state
+      }
+      return {
+        ...state,
+        scenes: state.scenes.map((scene) =>
+          scene.id === activeScene.id ? { ...scene, layers: nextLayers } : scene,
+        ),
+      }
+    }
+
+    case 'DUPLICATE_LAYER': {
+      const result = duplicateLayerInScene(activeScene, action.layerId)
+      if (!result) {
+        return state
+      }
+      return {
+        ...state,
+        scenes: state.scenes.map((scene) =>
+          scene.id === activeScene.id ? { ...scene, layers: result.layers } : scene,
+        ),
+        selectedLayerId: result.duplicatedLayerId,
+        selectedLayerIds: [result.duplicatedLayerId],
         selectedKeyframe: null,
         activeMenu: null,
       }
@@ -275,7 +386,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
 
     case 'DELETE_LAYER': {
       const targetLayer = findLayerById(activeScene.layers, action.layerId)
-      if (!targetLayer) {
+      if (!targetLayer || isLayerEffectivelyLocked(activeScene.layers, action.layerId)) {
         return state
       }
       const nextLayers = removeLayerById(activeScene.layers, action.layerId)
@@ -285,10 +396,15 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       const nextScenes = state.scenes.map((scene) =>
         scene.id === activeScene.id ? { ...scene, layers: nextLayers } : scene,
       )
+      const prevIds =
+        state.selectedLayerIds ?? (state.selectedLayerId ? [state.selectedLayerId] : [])
+      const nextSelectedLayerIds = prevIds.filter(
+        (id) => findLayerById(nextLayers, id) !== null,
+      )
       const nextSelectedLayerId =
         state.selectedLayerId && findLayerById(nextLayers, state.selectedLayerId)
           ? state.selectedLayerId
-          : null
+          : (nextSelectedLayerIds[0] ?? null)
       const nextSelectedKeyframe =
         state.selectedKeyframe && findLayerById(nextLayers, state.selectedKeyframe.layerId)
           ? state.selectedKeyframe
@@ -298,7 +414,74 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         ...state,
         scenes: nextScenes,
         selectedLayerId: nextSelectedLayerId,
+        selectedLayerIds: nextSelectedLayerIds,
         selectedKeyframe: nextSelectedKeyframe,
+        activeMenu: null,
+      }
+    }
+
+    case 'REORDER_LAYER': {
+      const nextLayers = reorderLayerInScene(
+        activeScene,
+        action.sourceLayerId,
+        action.targetLayerId,
+        action.position,
+        state.currentTime,
+      )
+      if (!nextLayers) {
+        return state
+      }
+      return {
+        ...state,
+        scenes: state.scenes.map((scene) =>
+          scene.id === activeScene.id ? { ...scene, layers: nextLayers } : scene,
+        ),
+      }
+    }
+
+    case 'GROUP_LAYERS': {
+      const candidateIds =
+        action.layerIds ??
+        (state.selectedLayerIds && state.selectedLayerIds.length > 0
+          ? state.selectedLayerIds
+          : state.selectedLayerId
+            ? [state.selectedLayerId]
+            : [])
+      const result = groupLayersInScene(
+        activeScene,
+        candidateIds,
+        state.currentTime,
+        action.groupName,
+      )
+      if (!result) {
+        return state
+      }
+      return {
+        ...state,
+        scenes: state.scenes.map((scene) =>
+          scene.id === activeScene.id ? { ...scene, layers: result.layers } : scene,
+        ),
+        selectedLayerId: result.groupLayerId,
+        selectedLayerIds: [result.groupLayerId],
+        selectedKeyframe: null,
+        activeMenu: null,
+      }
+    }
+
+    case 'UNGROUP_LAYER': {
+      const result = ungroupLayerInScene(activeScene, action.layerId, state.currentTime)
+      if (!result) {
+        return state
+      }
+      return {
+        ...state,
+        scenes: state.scenes.map((scene) =>
+          scene.id === activeScene.id ? { ...scene, layers: result.layers } : scene,
+        ),
+        selectedLayerId: result.promotedLayerIds[0] ?? null,
+        selectedLayerIds: result.promotedLayerIds,
+        selectedKeyframe: null,
+        activeMenu: null,
       }
     }
 
@@ -531,6 +714,8 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
               keyframeId: result.value.keyframe.id,
             }
 
+      const nextSelectedLayerId =
+        action.selectKeyframe === false ? state.selectedLayerId : action.layerId
       return {
         ...state,
         scenes: updateActiveSceneLayer(state, action.layerId, (layer) =>
@@ -538,7 +723,11 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
             expandTimelineIfAnimated: true,
           }),
         ),
-        selectedLayerId: action.selectKeyframe === false ? state.selectedLayerId : action.layerId,
+        selectedLayerId: nextSelectedLayerId,
+        selectedLayerIds:
+          action.selectKeyframe === false
+            ? (state.selectedLayerIds ?? (state.selectedLayerId ? [state.selectedLayerId] : []))
+            : [action.layerId],
         selectedKeyframe: nextSelectedKeyframe,
       }
     }

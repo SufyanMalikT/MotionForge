@@ -14,7 +14,8 @@ import { PlaybackController } from '../engine/playback/playbackController'
 import { getDesktopRuntimeInfo, type RuntimeEnvironmentInfo } from '../services/desktopBridge'
 import type { LayerItem, SceneItem, WorkspaceState } from '../types/workspace'
 import { initialWorkspaceState } from './initialWorkspaceState'
-import { findLayerById } from './layerTree'
+import { isGroupLayer } from './layerOperations'
+import { findLayerById, isLayerEffectivelyLocked } from './layerTree'
 import {
   canRedoHistory,
   canUndoHistory,
@@ -28,6 +29,7 @@ interface WorkspaceContextValue {
   dispatch: Dispatch<WorkspaceAction>
   activeScene: SceneItem
   selectedLayer: LayerItem | null
+  selectedLayerIds: string[]
   runtimeInfo: RuntimeEnvironmentInfo
   canUndo: boolean
   canRedo: boolean
@@ -114,6 +116,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const activeScene = getActiveScene(state)
   const selectedLayer = findLayerById(activeScene.layers, state.selectedLayerId)
+  const selectedLayerIds =
+    state.selectedLayerIds ?? (state.selectedLayerId ? [state.selectedLayerId] : [])
   const safeFps = Math.max(1, activeScene.fps)
   const sceneDurationSeconds = frameToSeconds(activeScene.durationFrames, safeFps)
 
@@ -131,6 +135,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   panelStateRef.current = {
     leftPanelCollapsed: state.leftPanelCollapsed,
     rightPanelCollapsed: state.rightPanelCollapsed,
+  }
+  const selectionRef = useRef({
+    selectedLayerId: state.selectedLayerId,
+    selectedLayerIds,
+    layers: activeScene.layers,
+  })
+  selectionRef.current = {
+    selectedLayerId: state.selectedLayerId,
+    selectedLayerIds,
+    layers: activeScene.layers,
   }
 
   useEffect(() => {
@@ -184,20 +198,50 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (event.defaultPrevented || event.altKey) {
         return
       }
-      if (!(event.ctrlKey || event.metaKey)) {
-        return
-      }
       if (isEditableKeyboardTarget(event.target)) {
         return
       }
 
-      const key = event.key.toLowerCase()
-      if (key === 'z' && !event.shiftKey) {
-        event.preventDefault()
-        undo()
-      } else if ((key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey)) {
-        event.preventDefault()
-        redo()
+      if (event.ctrlKey || event.metaKey) {
+        const key = event.key.toLowerCase()
+        if (key === 'z' && !event.shiftKey) {
+          event.preventDefault()
+          undo()
+        } else if ((key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey)) {
+          event.preventDefault()
+          redo()
+        } else if (key === 'd' && !event.shiftKey) {
+          const { selectedLayerId } = selectionRef.current
+          if (selectedLayerId) {
+            event.preventDefault()
+            dispatch({ type: 'DUPLICATE_LAYER', layerId: selectedLayerId })
+          }
+        } else if (key === 'g' && !event.shiftKey) {
+          const { selectedLayerIds: ids } = selectionRef.current
+          if (ids.length > 0) {
+            event.preventDefault()
+            dispatch({ type: 'GROUP_LAYERS', layerIds: ids })
+          }
+        } else if (key === 'g' && event.shiftKey) {
+          const { selectedLayerId, layers } = selectionRef.current
+          const target = selectedLayerId ? findLayerById(layers, selectedLayerId) : null
+          if (target && isGroupLayer(target) && !isLayerEffectivelyLocked(layers, target.id)) {
+            event.preventDefault()
+            dispatch({ type: 'UNGROUP_LAYER', layerId: target.id })
+          }
+        }
+        return
+      }
+
+      if (!event.shiftKey && (event.key === 'Delete' || event.key === 'Backspace')) {
+        if (event.key === 'Backspace') {
+          event.preventDefault()
+        }
+        const { selectedLayerId, layers } = selectionRef.current
+        if (selectedLayerId && !isLayerEffectivelyLocked(layers, selectedLayerId)) {
+          event.preventDefault()
+          dispatch({ type: 'DELETE_LAYER', layerId: selectedLayerId })
+        }
       }
     }
 
@@ -205,7 +249,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [undo, redo])
+  }, [undo, redo, dispatch])
 
   useEffect(() => {
     const controller = new PlaybackController({
@@ -280,6 +324,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         dispatch,
         activeScene,
         selectedLayer,
+        selectedLayerIds,
         runtimeInfo,
         canUndo,
         canRedo,

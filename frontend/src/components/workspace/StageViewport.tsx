@@ -63,6 +63,8 @@ const ZOOM_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '200', label: '200%' },
 ]
 
+export const STAGE_DRAG_THRESHOLD_PX = 4
+
 interface ActiveStageGesture {
   pointerId: number
   txKey: string
@@ -86,6 +88,7 @@ interface ActiveStageGesture {
   canEditRotation: boolean
   hasStartedTransaction: boolean
   hasMoved: boolean
+  pendingModifierSelect?: boolean
 }
 
 function isPropertyEditableAtTime(
@@ -112,6 +115,7 @@ export function StageViewport() {
     state,
     dispatch,
     activeScene,
+    selectedLayerIds,
     beginHistoryTransaction,
     commitHistoryTransaction,
     cancelHistoryTransaction,
@@ -120,6 +124,7 @@ export function StageViewport() {
   const svgRef = useRef<SVGSVGElement>(null)
   const activeGestureRef = useRef<ActiveStageGesture | null>(null)
   const suppressNextClickRef = useRef(false)
+  const modifierHandledObjectIdRef = useRef<string | null>(null)
   const gestureSeqRef = useRef(0)
 
   const [fitScale, setFitScale] = useState(0.45)
@@ -275,11 +280,17 @@ export function StageViewport() {
       activeGestureRef.current = null
       setActiveHandle(null)
       releasePointerCaptureSafe(gesture.pointerId)
+
+      if (!gesture.hasMoved && gesture.pendingModifierSelect) {
+        modifierHandledObjectIdRef.current = gesture.objectId
+        dispatch({ type: 'SELECT_LAYER', layerId: gesture.objectId, mode: 'toggle' })
+      }
+
       if (gesture.hasStartedTransaction) {
         commitHistoryTransaction(gesture.txKey)
       }
     },
-    [commitHistoryTransaction, releasePointerCaptureSafe],
+    [commitHistoryTransaction, dispatch, releasePointerCaptureSafe],
   )
 
   const cancelGesture = useCallback(
@@ -294,6 +305,7 @@ export function StageViewport() {
       activeGestureRef.current = null
       setActiveHandle(null)
       suppressNextClickRef.current = false
+      modifierHandledObjectIdRef.current = null
       releasePointerCaptureSafe(gesture.pointerId)
       if (gesture.hasStartedTransaction) {
         cancelHistoryTransaction(gesture.txKey)
@@ -471,9 +483,21 @@ export function StageViewport() {
         return
       }
 
-      if (state.selectedLayerId !== objectId) {
-        dispatch({ type: 'SELECT_LAYER', layerId: objectId })
+      modifierHandledObjectIdRef.current = null
+      const hasMultiModifier = event.ctrlKey || event.metaKey || event.shiftKey
+
+      if (!hasMultiModifier) {
+        const isAlreadySoleSelection =
+          state.selectedLayerId === objectId &&
+          selectedLayerIds.length === 1 &&
+          selectedLayerIds[0] === objectId
+        if (!isAlreadySoleSelection) {
+          dispatch({ type: 'SELECT_LAYER', layerId: objectId, mode: 'replace' })
+        }
       }
+
+      // Guard the subsequent click event so minor pointer jitter or target shift never triggers background deselection.
+      suppressNextClickRef.current = true
 
       const baseline = buildGestureBaseline(
         objectId,
@@ -486,15 +510,18 @@ export function StageViewport() {
         return
       }
 
+      if (hasMultiModifier) {
+        baseline.pendingModifierSelect = true
+      }
+
       activeGestureRef.current = baseline
-      capturePointerSafe(event.pointerId)
     },
     [
       activeScene.layers,
       backdropObjectIds,
       buildGestureBaseline,
-      capturePointerSafe,
       dispatch,
+      selectedLayerIds,
       state.selectedLayerId,
     ],
   )
@@ -510,6 +537,9 @@ export function StageViewport() {
       }
       event.stopPropagation()
       event.preventDefault()
+
+      modifierHandledObjectIdRef.current = null
+      suppressNextClickRef.current = true
 
       const mode: ActiveStageGesture['mode'] =
         handle === 'rotate'
@@ -531,33 +561,27 @@ export function StageViewport() {
       }
 
       if (mode === 'rotate' && !baseline.canEditRotation) {
-        suppressNextClickRef.current = true
         return
       }
       if (mode === 'resize') {
         if (baseline.objectType === 'CIRCLE' && (!baseline.canEditScaleX || !baseline.canEditScaleY)) {
-          suppressNextClickRef.current = true
           return
         }
         if ((handle === 'e' || handle === 'w') && !baseline.canEditScaleX) {
-          suppressNextClickRef.current = true
           return
         }
         if ((handle === 'n' || handle === 's') && !baseline.canEditScaleY) {
-          suppressNextClickRef.current = true
           return
         }
         if (!baseline.canEditScaleX && !baseline.canEditScaleY) {
-          suppressNextClickRef.current = true
           return
         }
       }
 
       activeGestureRef.current = baseline
       setActiveHandle(handle)
-      capturePointerSafe(event.pointerId)
     },
-    [buildGestureBaseline, capturePointerSafe],
+    [buildGestureBaseline],
   )
 
   const handleStagePointerMove = useCallback(
@@ -572,13 +596,20 @@ export function StageViewport() {
         event.clientY - gesture.startClient.y,
       )
       if (!gesture.hasMoved) {
-        if (clientDist < 1.5) {
+        if (clientDist < STAGE_DRAG_THRESHOLD_PX) {
           return
         }
         gesture.hasMoved = true
+        capturePointerSafe(gesture.pointerId)
       }
 
       if (!gesture.hasStartedTransaction) {
+        if (
+          gesture.pendingModifierSelect &&
+          (state.selectedLayerId !== gesture.objectId || selectedLayerIds.length !== 1)
+        ) {
+          dispatch({ type: 'SELECT_LAYER', layerId: gesture.objectId, mode: 'replace' })
+        }
         if (state.isPlaying) {
           dispatch({ type: 'SET_PLAYING', isPlaying: false })
         }
@@ -705,9 +736,12 @@ export function StageViewport() {
     },
     [
       beginHistoryTransaction,
+      capturePointerSafe,
       dispatch,
       getCompositionPointFromEvent,
+      selectedLayerIds.length,
       state.isPlaying,
+      state.selectedLayerId,
     ],
   )
 
@@ -734,9 +768,11 @@ export function StageViewport() {
 
   const handleBackgroundPointerDown = useCallback(() => {
     suppressNextClickRef.current = false
+    modifierHandledObjectIdRef.current = null
   }, [])
 
   const handleBackgroundClick = useCallback(() => {
+    modifierHandledObjectIdRef.current = null
     if (suppressNextClickRef.current) {
       suppressNextClickRef.current = false
       return
@@ -811,6 +847,7 @@ export function StageViewport() {
       <div
         className="viewport-canvas-host"
         ref={canvasHostRef}
+        onPointerDown={handleBackgroundPointerDown}
         onClick={handleBackgroundClick}
       >
         <div
@@ -834,13 +871,19 @@ export function StageViewport() {
             showSafeGuides={state.showSafeGuides}
             activeHandle={activeHandle}
             selectionCapabilities={selectionCapabilities}
-            onSelectObject={(layerId) => {
-              if (layerId === null) {
-                handleBackgroundClick()
+            onObjectClick={(layerId, event) => {
+              suppressNextClickRef.current = false
+              if (modifierHandledObjectIdRef.current === layerId) {
+                modifierHandledObjectIdRef.current = null
                 return
               }
-              suppressNextClickRef.current = false
-              dispatch({ type: 'SELECT_LAYER', layerId })
+              modifierHandledObjectIdRef.current = null
+              const hasMultiModifier = event.ctrlKey || event.metaKey || event.shiftKey
+              dispatch({
+                type: 'SELECT_LAYER',
+                layerId,
+                mode: hasMultiModifier ? 'toggle' : 'replace',
+              })
             }}
             onObjectPointerDown={handleObjectPointerDown}
             onBackgroundPointerDown={handleBackgroundPointerDown}

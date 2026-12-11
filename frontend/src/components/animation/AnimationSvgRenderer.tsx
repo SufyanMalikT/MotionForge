@@ -1,4 +1,9 @@
-import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from 'react'
+import type {
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+  RefObject,
+} from 'react'
 import {
   ROTATION_HANDLE_OFFSET_PX,
   applyMatrixToPoint,
@@ -37,6 +42,7 @@ export interface AnimationSvgRendererProps {
   activeHandle?: StageTransformHandle | null
   selectionCapabilities?: SelectionTransformCapabilities
   onSelectObject?: (objectId: string | null) => void
+  onObjectClick?: (objectId: string, event: ReactMouseEvent<SVGGElement>) => void
   onObjectPointerDown?: (objectId: string, event: ReactPointerEvent<SVGGElement>) => void
   onBackgroundPointerDown?: (event: ReactPointerEvent<SVGSVGElement>) => void
   onBackgroundClick?: () => void
@@ -170,6 +176,7 @@ export function AnimationSvgRenderer({
   activeHandle = null,
   selectionCapabilities,
   onSelectObject,
+  onObjectClick,
   onObjectPointerDown,
   onBackgroundPointerDown,
   onBackgroundClick,
@@ -202,7 +209,10 @@ export function AnimationSvgRenderer({
     }
   }
 
-  const renderObjectGeometry = (obj: EvaluatedAnimationObject): ReactNode => {
+  const renderObjectGeometry = (
+    obj: EvaluatedAnimationObject,
+    isSelectable: boolean,
+  ): ReactNode => {
     const props = obj.properties
     const geom = props.geometry
 
@@ -260,16 +270,32 @@ export function AnimationSvgRenderer({
         const y1 = geom?.y1 ?? 0
         const x2 = geom?.x2 ?? 80
         const y2 = geom?.y2 ?? 0
+        const visibleStrokeWidth = Number.isFinite(props.strokeWidth) ? props.strokeWidth : 2
         return (
-          <line
-            x1={x1}
-            y1={y1}
-            x2={x2}
-            y2={y2}
-            stroke={props.stroke}
-            strokeWidth={Number.isFinite(props.strokeWidth) ? props.strokeWidth : 2}
-            strokeLinecap="round"
-          />
+          <>
+            <line
+              x1={x1}
+              y1={y1}
+              x2={x2}
+              y2={y2}
+              stroke={props.stroke}
+              strokeWidth={visibleStrokeWidth}
+              strokeLinecap="round"
+            />
+            {isSelectable && (
+              <line
+                data-role="hit-target"
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                stroke="transparent"
+                strokeWidth={Math.max(16, visibleStrokeWidth + 12)}
+                strokeLinecap="round"
+                pointerEvents="stroke"
+              />
+            )}
+          </>
         )
       }
 
@@ -316,7 +342,8 @@ export function AnimationSvgRenderer({
     const isBlockedFromStageSelection =
       Boolean(nonSelectableObjectIds?.has(obj.id)) || effectivelyLocked
     const isSelectable =
-      !isBlockedFromStageSelection && Boolean(onSelectObject || onObjectPointerDown)
+      !isBlockedFromStageSelection &&
+      Boolean(onObjectClick || onSelectObject || onObjectPointerDown)
 
     return (
       <g
@@ -340,15 +367,19 @@ export function AnimationSvgRenderer({
             : undefined
         }
         onClick={
-          isSelectable && onSelectObject
+          isSelectable && (onObjectClick || onSelectObject)
             ? (event) => {
                 event.stopPropagation()
-                onSelectObject(obj.id)
+                if (onObjectClick) {
+                  onObjectClick(obj.id, event)
+                } else if (onSelectObject) {
+                  onSelectObject(obj.id)
+                }
               }
             : undefined
         }
       >
-        {renderObjectGeometry(obj)}
+        {renderObjectGeometry(obj, isSelectable)}
         {children.map((child) => renderObjectNode(child, nextVisited, effectivelyLocked))}
       </g>
     )

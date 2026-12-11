@@ -12,6 +12,7 @@ const cpuCycleScene = animationSceneToWorkspaceScene(cpuInstructionCycleDocument
 export const initialWorkspaceState: WorkspaceState = {
   activeSceneId: 'scene-title-reveal',
   selectedLayerId: 'layer-main-title',
+  selectedLayerIds: ['layer-main-title'],
   selectedKeyframe: null,
   currentTime: 1.2,
   currentFrame: 36,

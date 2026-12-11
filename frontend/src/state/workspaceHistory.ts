@@ -17,6 +17,7 @@ export interface WorkspaceHistorySnapshot {
   scenes: SceneItem[]
   activeSceneId: string
   selectedLayerId: string | null
+  selectedLayerIds?: string[]
   selectedKeyframe: SelectedKeyframeRef | null
 }
 
@@ -43,7 +44,12 @@ export type WorkspaceHistoryAction =
 
 const HISTORY_TRACKED_ACTION_TYPES = new Set<WorkspaceAction['type']>([
   'CREATE_OBJECT',
+  'RENAME_LAYER',
+  'DUPLICATE_LAYER',
   'DELETE_LAYER',
+  'REORDER_LAYER',
+  'GROUP_LAYERS',
+  'UNGROUP_LAYER',
   'TOGGLE_LAYER_VISIBLE',
   'TOGGLE_LAYER_LOCKED',
   'UPDATE_LAYER_TRANSFORM',
@@ -65,7 +71,12 @@ const TRANSACTION_BREAKING_UI_ACTION_TYPES = new Set<WorkspaceAction['type']>([
 
 const STRUCTURAL_BREAK_EDIT_ACTION_TYPES = new Set<WorkspaceAction['type']>([
   'CREATE_OBJECT',
+  'RENAME_LAYER',
+  'DUPLICATE_LAYER',
   'DELETE_LAYER',
+  'REORDER_LAYER',
+  'GROUP_LAYERS',
+  'UNGROUP_LAYER',
   'TOGGLE_LAYER_VISIBLE',
   'TOGGLE_LAYER_LOCKED',
   'UPSERT_KEYFRAME',
@@ -95,6 +106,11 @@ export function snapshotFromWorkspaceState(state: WorkspaceState): WorkspaceHist
     scenes: state.scenes,
     activeSceneId: state.activeSceneId,
     selectedLayerId: state.selectedLayerId,
+    selectedLayerIds: state.selectedLayerIds
+      ? [...state.selectedLayerIds]
+      : state.selectedLayerId
+        ? [state.selectedLayerId]
+        : [],
     selectedKeyframe: state.selectedKeyframe,
   }
 }
@@ -319,14 +335,29 @@ function restoreSnapshotIntoPresent(
   }
 
   let nextSelectedLayerId: string | null = null
+  let nextSelectedLayerIds: string[] = []
   if (restoredScene) {
+    const rawTargetIds =
+      target.selectedLayerIds ?? (target.selectedLayerId ? [target.selectedLayerId] : [])
+    nextSelectedLayerIds = rawTargetIds.filter(
+      (id) => findLayerById(restoredScene.layers, id) !== null,
+    )
+
     if (nextSelectedKeyframe) {
       nextSelectedLayerId = nextSelectedKeyframe.layerId
+      if (!nextSelectedLayerIds.includes(nextSelectedKeyframe.layerId)) {
+        nextSelectedLayerIds = [nextSelectedKeyframe.layerId]
+      }
     } else if (
       target.selectedLayerId &&
       findLayerById(restoredScene.layers, target.selectedLayerId)
     ) {
       nextSelectedLayerId = target.selectedLayerId
+      if (!nextSelectedLayerIds.includes(target.selectedLayerId)) {
+        nextSelectedLayerIds = [target.selectedLayerId, ...nextSelectedLayerIds]
+      }
+    } else if (nextSelectedLayerIds.length > 0) {
+      nextSelectedLayerId = nextSelectedLayerIds[0]
     }
   }
 
@@ -349,6 +380,7 @@ function restoreSnapshotIntoPresent(
     scenes: target.scenes,
     activeSceneId: safeActiveSceneId,
     selectedLayerId: nextSelectedLayerId,
+    selectedLayerIds: nextSelectedLayerIds,
     selectedKeyframe: nextSelectedKeyframe,
     currentTime: clampedTime,
     currentFrame: clampedFrame,

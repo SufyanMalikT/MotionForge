@@ -257,3 +257,48 @@ export function ObjectTypeIcon({
       )
   }
 }
+
+export function RenameIcon({ size = 12 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M11.2 2.5a1.5 1.5 0 0 1 2.1 2.1L5.8 12.1 2.5 13l.9-3.3 7.8-7.2Z" />
+    </svg>
+  )
+}
+
+export function DuplicateIcon({ size = 12 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true">
+      <rect x="5" y="5" width="8.2" height="8.2" rx="1.2" />
+      <path d="M11 5V3.5A1.2 1.2 0 0 0 9.8 2.3H3.5A1.2 1.2 0 0 0 2.3 3.5v6.3A1.2 1.2 0 0 0 3.5 11H5" />
+    </svg>
+  )
+}
+
+export function TrashIcon({ size = 12 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 4.5h10M6.2 4.5V3.2c0-.4.3-.7.7-.7h2.2c.4 0 .7.3.7.7v1.3M4.5 4.5l.6 8.3c0 .4.4.7.8.7h4.2c.4 0 .8-.3.8-.7l.6-8.3" />
+    </svg>
+  )
+}
+
+export function GroupIcon({ size = 12 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="1.4" strokeDasharray="2.2 1.6" />
+      <rect x="4.6" y="4.6" width="4.4" height="4.4" rx="0.8" />
+      <rect x="7" y="7" width="4.4" height="4.4" rx="0.8" />
+    </svg>
+  )
+}
+
+export function UngroupIcon({ size = 12 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.5" y="2.5" width="5.2" height="5.2" rx="0.9" />
+      <rect x="8.3" y="8.3" width="5.2" height="5.2" rx="0.9" />
+      <path d="M9.5 3.5h3v3M6.5 12.5h-3v-3" />
+    </svg>
+  )
+}

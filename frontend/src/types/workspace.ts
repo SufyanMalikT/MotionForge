@@ -90,6 +90,7 @@ export interface WorkspaceState {
   scenes: SceneItem[]
   activeSceneId: string
   selectedLayerId: string | null
+  selectedLayerIds: string[]
   selectedKeyframe: SelectedKeyframeRef | null
   currentTime: number
   currentFrame: number
