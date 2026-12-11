@@ -1,11 +1,17 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
+import {
+  CREATABLE_OBJECT_METADATA,
+  CREATABLE_OBJECT_TYPES,
+} from '../../engine/animation/objectFactory'
 import { formatTimecode, useWorkspace } from '../../state/workspaceContext'
 import type { PreviewQuality, TopMenuId, WorkspaceLayoutPreset } from '../../types/workspace'
 import {
   MotionForgeMark,
+  ObjectTypeIcon,
   PanelToggleIcon,
   PauseIcon,
   PlayIcon,
+  PlusIcon,
   RedoIcon,
   SkipBackIcon,
   SkipForwardIcon,
@@ -19,6 +25,8 @@ interface MenuEntry {
   id: string
   label: string
   shortcut?: string
+  tooltip?: string
+  icon?: ReactNode
   disabled?: boolean
   checked?: boolean
   onSelect?: () => void
@@ -113,8 +121,18 @@ export function TopToolbar() {
         onSelect: () => dispatch({ type: 'TOGGLE_TIMELINE_PANEL' }),
       },
     ],
+    add: CREATABLE_OBJECT_TYPES.map((objectType) => {
+      const meta = CREATABLE_OBJECT_METADATA[objectType]
+      return {
+        id: `create-${meta.idPrefix}`,
+        label: meta.label,
+        tooltip: meta.tooltip,
+        icon: <ObjectTypeIcon type={objectType} size={13} />,
+        onSelect: () => dispatch({ type: 'CREATE_OBJECT', objectType }),
+      }
+    }),
     help: [
-      { id: 'phase-info', label: 'Phase 2 · Workspace Foundation', disabled: true },
+      { id: 'phase-info', label: 'Phase 4A · Object Creation', disabled: true },
       {
         id: 'runtime-info',
         label: `${runtimeInfo.isElectronRuntime ? 'Electron Desktop' : 'Browser Preview'} · v${runtimeInfo.version}`,
@@ -224,6 +242,45 @@ export function TopToolbar() {
           >
             <RedoIcon />
           </button>
+        </div>
+
+        <div className="toolbar-divider" aria-hidden="true" />
+
+        <div className="menu-wrapper" aria-label="Object creation">
+          <button
+            type="button"
+            className={`toolbar-btn toolbar-add-btn ${state.activeMenu === 'add' ? 'is-active' : ''}`}
+            aria-label="Add object"
+            aria-expanded={state.activeMenu === 'add'}
+            aria-haspopup="menu"
+            title="Create shape or text object"
+            onClick={() => toggleMenu('add')}
+          >
+            <PlusIcon size={12} />
+            <span>Add</span>
+          </button>
+          {state.activeMenu === 'add' && (
+            <div className="menu-dropdown add-object-dropdown" role="menu" aria-label="Add object menu">
+              {menus.add.map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  role="menuitem"
+                  className="menu-item"
+                  title={entry.tooltip}
+                  onClick={() => {
+                    entry.onSelect?.()
+                    dispatch({ type: 'SET_ACTIVE_MENU', menu: null })
+                  }}
+                >
+                  <span className="menu-item-icon" aria-hidden="true">
+                    {entry.icon}
+                  </span>
+                  <span className="menu-item-label">{entry.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

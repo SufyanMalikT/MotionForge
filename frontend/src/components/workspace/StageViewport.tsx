@@ -1,9 +1,56 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
 import { evaluateSceneAtTime } from '../../engine/animation/evaluateAnimation'
-import { workspaceSceneToAnimationScene } from '../../engine/animation/workspaceAdapter'
-import { flattenLayersInOrder } from '../../state/layerTree'
+import {
+  findKeyframeAtTime,
+  getPropertyTrackKeyframes,
+  hasAnimatedKeyframes,
+} from '../../engine/animation/keyframeOperations'
+import {
+  IDENTITY_MATRIX_2D,
+  applyMatrixToPoint,
+  computeLineEndpointGeometry,
+  computeObjectLocalBounds,
+  computeResizedTransform,
+  computeRotationAngleDegrees,
+  createObjectLocalMatrix,
+  getParentWorldMatrix,
+  invertMatrix2D,
+  roundToPrecision,
+  screenToCompositionPoint,
+  type AffineMatrix2D,
+  type StageBox,
+  type StagePoint,
+  type StageTransformHandle,
+} from '../../engine/animation/stageTransform'
+import {
+  workspaceLayerToAnimationObject,
+  workspaceSceneToAnimationScene,
+} from '../../engine/animation/workspaceAdapter'
+import {
+  findLayerById,
+  flattenLayersInOrder,
+  isLayerEffectivelyLocked,
+} from '../../state/layerTree'
 import { useWorkspace } from '../../state/workspaceContext'
-import { AnimationSvgRenderer } from '../animation/AnimationSvgRenderer'
+import type {
+  AnimatableProperty,
+  AnimationGeometryProperties,
+  AnimationObject,
+  AnimationObjectType,
+  EvaluatedAnimationObject,
+  KeyframeValue,
+} from '../../types/animation'
+import {
+  AnimationSvgRenderer,
+  type SelectionTransformCapabilities,
+} from '../animation/AnimationSvgRenderer'
 import { FitViewIcon, GridIcon, SafeGuidesIcon } from './Icons'
 
 const ZOOM_OPTIONS: Array<{ value: string; label: string }> = [
@@ -16,10 +63,67 @@ const ZOOM_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '200', label: '200%' },
 ]
 
+interface ActiveStageGesture {
+  pointerId: number
+  txKey: string
+  mode: 'move' | 'resize' | 'rotate' | 'line-endpoint'
+  handle?: StageTransformHandle
+  objectId: string
+  objectType: AnimationObjectType
+  startClient: StagePoint
+  startPointerParent: StagePoint
+  invParentWorldMatrix: AffineMatrix2D
+  initialPosition: StagePoint
+  initialScale: StagePoint
+  initialRotation: number
+  initialGeometry?: AnimationGeometryProperties
+  invLineLocalMatrix: AffineMatrix2D
+  localBox: StageBox
+  canEditPosX: boolean
+  canEditPosY: boolean
+  canEditScaleX: boolean
+  canEditScaleY: boolean
+  canEditRotation: boolean
+  hasStartedTransaction: boolean
+  hasMoved: boolean
+}
+
+function isPropertyEditableAtTime(
+  animObj: AnimationObject,
+  property: AnimatableProperty,
+  currentTime: number,
+  effectivelyLocked: boolean,
+): boolean {
+  if (effectivelyLocked) {
+    return false
+  }
+  if (!hasAnimatedKeyframes(animObj, property)) {
+    return true
+  }
+  return findKeyframeAtTime(getPropertyTrackKeyframes(animObj, property), currentTime) !== null
+}
+
+function isPrimaryPointer(event: { pointerType: string; button: number }): boolean {
+  return event.pointerType !== 'mouse' || event.button === 0
+}
+
 export function StageViewport() {
-  const { state, dispatch, activeScene } = useWorkspace()
+  const {
+    state,
+    dispatch,
+    activeScene,
+    beginHistoryTransaction,
+    commitHistoryTransaction,
+    cancelHistoryTransaction,
+  } = useWorkspace()
   const canvasHostRef = useRef<HTMLDivElement>(null)
+  const svgRef = useRef<SVGSVGElement>(null)
+  const activeGestureRef = useRef<ActiveStageGesture | null>(null)
+  const suppressNextClickRef = useRef(false)
+  const gestureSeqRef = useRef(0)
+
   const [fitScale, setFitScale] = useState(0.45)
+  const [activeHandle, setActiveHandle] = useState<StageTransformHandle | null>(null)
 
   useEffect(() => {
     const host = canvasHostRef.current
@@ -65,6 +169,29 @@ export function StageViewport() {
     [animationScene, state.currentTime],
   )
 
+  const evaluatedObjectsById = useMemo(() => {
+    const map = new Map<string, EvaluatedAnimationObject>()
+    for (const obj of evaluatedScene.objects) {
+      map.set(obj.id, obj)
+    }
+    return map
+  }, [evaluatedScene.objects])
+
+  const evaluatedChildrenByParent = useMemo(() => {
+    const map = new Map<string | null, EvaluatedAnimationObject[]>()
+    for (const obj of evaluatedScene.objects) {
+      const parentKey =
+        obj.parentId && evaluatedObjectsById.has(obj.parentId) ? obj.parentId : null
+      const list = map.get(parentKey)
+      if (list) {
+        list.push(obj)
+      } else {
+        map.set(parentKey, [obj])
+      }
+    }
+    return map
+  }, [evaluatedScene.objects, evaluatedObjectsById])
+
   const backdropObjectIds = useMemo(() => {
     const ids = new Set<string>()
     for (const layer of flattenLayersInOrder(activeScene.layers)) {
@@ -74,6 +201,548 @@ export function StageViewport() {
     }
     return ids
   }, [activeScene.layers])
+
+  const selectionCapabilities = useMemo<SelectionTransformCapabilities | undefined>(() => {
+    if (!state.selectedLayerId) {
+      return undefined
+    }
+    const layer = findLayerById(activeScene.layers, state.selectedLayerId)
+    if (!layer) {
+      return undefined
+    }
+    const animObj = workspaceLayerToAnimationObject(layer, activeScene)
+    const effectivelyLocked = isLayerEffectivelyLocked(activeScene.layers, layer.id)
+    return {
+      canMoveX: isPropertyEditableAtTime(
+        animObj,
+        'position.x',
+        state.currentTime,
+        effectivelyLocked,
+      ),
+      canMoveY: isPropertyEditableAtTime(
+        animObj,
+        'position.y',
+        state.currentTime,
+        effectivelyLocked,
+      ),
+      canScaleX: isPropertyEditableAtTime(
+        animObj,
+        'scale.x',
+        state.currentTime,
+        effectivelyLocked,
+      ),
+      canScaleY: isPropertyEditableAtTime(
+        animObj,
+        'scale.y',
+        state.currentTime,
+        effectivelyLocked,
+      ),
+      canRotate: isPropertyEditableAtTime(
+        animObj,
+        'rotation',
+        state.currentTime,
+        effectivelyLocked,
+      ),
+      canEditGeometry: !effectivelyLocked,
+    }
+  }, [activeScene, state.selectedLayerId, state.currentTime])
+
+  const releasePointerCaptureSafe = useCallback((pointerId: number) => {
+    const svg = svgRef.current
+    if (!svg) {
+      return
+    }
+    try {
+      if (typeof svg.hasPointerCapture === 'function' && svg.hasPointerCapture(pointerId)) {
+        svg.releasePointerCapture(pointerId)
+      } else if (typeof svg.releasePointerCapture === 'function') {
+        svg.releasePointerCapture(pointerId)
+      }
+    } catch {
+      // Ignore synthetic/jsdom pointer capture cleanup failures
+    }
+  }, [])
+
+  const finishGesture = useCallback(
+    (pointerId?: number) => {
+      const gesture = activeGestureRef.current
+      if (!gesture) {
+        return
+      }
+      if (pointerId !== undefined && gesture.pointerId !== pointerId) {
+        return
+      }
+      activeGestureRef.current = null
+      setActiveHandle(null)
+      releasePointerCaptureSafe(gesture.pointerId)
+      if (gesture.hasStartedTransaction) {
+        commitHistoryTransaction(gesture.txKey)
+      }
+    },
+    [commitHistoryTransaction, releasePointerCaptureSafe],
+  )
+
+  const cancelGesture = useCallback(
+    (pointerId?: number) => {
+      const gesture = activeGestureRef.current
+      if (!gesture) {
+        return
+      }
+      if (pointerId !== undefined && gesture.pointerId !== pointerId) {
+        return
+      }
+      activeGestureRef.current = null
+      setActiveHandle(null)
+      suppressNextClickRef.current = false
+      releasePointerCaptureSafe(gesture.pointerId)
+      if (gesture.hasStartedTransaction) {
+        cancelHistoryTransaction(gesture.txKey)
+      }
+    },
+    [cancelHistoryTransaction, releasePointerCaptureSafe],
+  )
+
+  useEffect(() => {
+    const handleWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && activeGestureRef.current) {
+        event.preventDefault()
+        cancelGesture()
+      }
+    }
+    const handleWindowPointerUp = (event: PointerEvent) => {
+      finishGesture(event.pointerId)
+    }
+    const handleWindowPointerCancel = (event: PointerEvent) => {
+      cancelGesture(event.pointerId)
+    }
+
+    window.addEventListener('keydown', handleWindowKeyDown)
+    window.addEventListener('pointerup', handleWindowPointerUp)
+    window.addEventListener('pointercancel', handleWindowPointerCancel)
+    return () => {
+      window.removeEventListener('keydown', handleWindowKeyDown)
+      window.removeEventListener('pointerup', handleWindowPointerUp)
+      window.removeEventListener('pointercancel', handleWindowPointerCancel)
+      if (activeGestureRef.current) {
+        cancelGesture()
+      }
+    }
+  }, [cancelGesture, finishGesture])
+
+  const getCompositionPointFromEvent = useCallback(
+    (clientX: number, clientY: number): StagePoint => {
+      const svg = svgRef.current
+      if (!svg) {
+        return { x: 0, y: 0 }
+      }
+      const rect = svg.getBoundingClientRect()
+      return screenToCompositionPoint(
+        clientX,
+        clientY,
+        rect,
+        activeScene.width,
+        activeScene.height,
+      )
+    },
+    [activeScene.width, activeScene.height],
+  )
+
+  const buildGestureBaseline = useCallback(
+    (
+      objectId: string,
+      mode: ActiveStageGesture['mode'],
+      pointerId: number,
+      clientX: number,
+      clientY: number,
+      handle?: StageTransformHandle,
+    ): ActiveStageGesture | null => {
+      const layer = findLayerById(activeScene.layers, objectId)
+      const evaluatedObj = evaluatedObjectsById.get(objectId)
+      if (!layer || !evaluatedObj) {
+        return null
+      }
+      if (
+        backdropObjectIds.has(objectId) ||
+        isLayerEffectivelyLocked(activeScene.layers, objectId) ||
+        !evaluatedObj.properties.visible
+      ) {
+        return null
+      }
+
+      const animObj = workspaceLayerToAnimationObject(layer, activeScene)
+      const canEditPosX = isPropertyEditableAtTime(
+        animObj,
+        'position.x',
+        state.currentTime,
+        false,
+      )
+      const canEditPosY = isPropertyEditableAtTime(
+        animObj,
+        'position.y',
+        state.currentTime,
+        false,
+      )
+      const canEditScaleX = isPropertyEditableAtTime(
+        animObj,
+        'scale.x',
+        state.currentTime,
+        false,
+      )
+      const canEditScaleY = isPropertyEditableAtTime(
+        animObj,
+        'scale.y',
+        state.currentTime,
+        false,
+      )
+      const canEditRotation = isPropertyEditableAtTime(
+        animObj,
+        'rotation',
+        state.currentTime,
+        false,
+      )
+
+      const startComp = getCompositionPointFromEvent(clientX, clientY)
+      const parentWorldMatrix = getParentWorldMatrix(evaluatedObj, evaluatedObjectsById)
+      const invParentWorldMatrix = invertMatrix2D(parentWorldMatrix) ?? IDENTITY_MATRIX_2D
+      const startPointerParent = applyMatrixToPoint(invParentWorldMatrix, startComp)
+      const lineLocalMatrix = createObjectLocalMatrix(evaluatedObj)
+      const invLineLocalMatrix = invertMatrix2D(lineLocalMatrix) ?? IDENTITY_MATRIX_2D
+      const localBox = computeObjectLocalBounds(evaluatedObj, evaluatedChildrenByParent)
+
+      gestureSeqRef.current += 1
+      return {
+        pointerId,
+        txKey: `stage-${mode}-${objectId}-${gestureSeqRef.current}`,
+        mode,
+        handle,
+        objectId,
+        objectType: evaluatedObj.type,
+        startClient: { x: clientX, y: clientY },
+        startPointerParent,
+        invParentWorldMatrix,
+        initialPosition: { ...evaluatedObj.properties.position },
+        initialScale: { ...evaluatedObj.properties.scale },
+        initialRotation: evaluatedObj.properties.rotation,
+        initialGeometry: evaluatedObj.properties.geometry
+          ? { ...evaluatedObj.properties.geometry }
+          : undefined,
+        invLineLocalMatrix,
+        localBox,
+        canEditPosX,
+        canEditPosY,
+        canEditScaleX,
+        canEditScaleY,
+        canEditRotation,
+        hasStartedTransaction: false,
+        hasMoved: false,
+      }
+    },
+    [
+      activeScene,
+      backdropObjectIds,
+      evaluatedChildrenByParent,
+      evaluatedObjectsById,
+      getCompositionPointFromEvent,
+      state.currentTime,
+    ],
+  )
+
+  const capturePointerSafe = useCallback((pointerId: number) => {
+    const svg = svgRef.current
+    if (!svg || typeof svg.setPointerCapture !== 'function') {
+      return
+    }
+    try {
+      svg.setPointerCapture(pointerId)
+    } catch {
+      // Ignore synthetic/jsdom pointer capture errors
+    }
+  }, [])
+
+  const handleObjectPointerDown = useCallback(
+    (objectId: string, event: ReactPointerEvent<SVGGElement>) => {
+      if (!isPrimaryPointer(event)) {
+        return
+      }
+      event.stopPropagation()
+      event.preventDefault()
+
+      if (backdropObjectIds.has(objectId) || isLayerEffectivelyLocked(activeScene.layers, objectId)) {
+        return
+      }
+
+      if (state.selectedLayerId !== objectId) {
+        dispatch({ type: 'SELECT_LAYER', layerId: objectId })
+      }
+
+      const baseline = buildGestureBaseline(
+        objectId,
+        'move',
+        event.pointerId,
+        event.clientX,
+        event.clientY,
+      )
+      if (!baseline) {
+        return
+      }
+
+      activeGestureRef.current = baseline
+      capturePointerSafe(event.pointerId)
+    },
+    [
+      activeScene.layers,
+      backdropObjectIds,
+      buildGestureBaseline,
+      capturePointerSafe,
+      dispatch,
+      state.selectedLayerId,
+    ],
+  )
+
+  const handleHandlePointerDown = useCallback(
+    (
+      objectId: string,
+      handle: StageTransformHandle,
+      event: ReactPointerEvent<SVGElement>,
+    ) => {
+      if (!isPrimaryPointer(event)) {
+        return
+      }
+      event.stopPropagation()
+      event.preventDefault()
+
+      const mode: ActiveStageGesture['mode'] =
+        handle === 'rotate'
+          ? 'rotate'
+          : handle === 'line-start' || handle === 'line-end'
+            ? 'line-endpoint'
+            : 'resize'
+
+      const baseline = buildGestureBaseline(
+        objectId,
+        mode,
+        event.pointerId,
+        event.clientX,
+        event.clientY,
+        handle,
+      )
+      if (!baseline) {
+        return
+      }
+
+      if (mode === 'rotate' && !baseline.canEditRotation) {
+        suppressNextClickRef.current = true
+        return
+      }
+      if (mode === 'resize') {
+        if (baseline.objectType === 'CIRCLE' && (!baseline.canEditScaleX || !baseline.canEditScaleY)) {
+          suppressNextClickRef.current = true
+          return
+        }
+        if ((handle === 'e' || handle === 'w') && !baseline.canEditScaleX) {
+          suppressNextClickRef.current = true
+          return
+        }
+        if ((handle === 'n' || handle === 's') && !baseline.canEditScaleY) {
+          suppressNextClickRef.current = true
+          return
+        }
+        if (!baseline.canEditScaleX && !baseline.canEditScaleY) {
+          suppressNextClickRef.current = true
+          return
+        }
+      }
+
+      activeGestureRef.current = baseline
+      setActiveHandle(handle)
+      capturePointerSafe(event.pointerId)
+    },
+    [buildGestureBaseline, capturePointerSafe],
+  )
+
+  const handleStagePointerMove = useCallback(
+    (event: ReactPointerEvent<SVGSVGElement>) => {
+      const gesture = activeGestureRef.current
+      if (!gesture || gesture.pointerId !== event.pointerId) {
+        return
+      }
+
+      const clientDist = Math.hypot(
+        event.clientX - gesture.startClient.x,
+        event.clientY - gesture.startClient.y,
+      )
+      if (!gesture.hasMoved) {
+        if (clientDist < 1.5) {
+          return
+        }
+        gesture.hasMoved = true
+      }
+
+      if (!gesture.hasStartedTransaction) {
+        if (state.isPlaying) {
+          dispatch({ type: 'SET_PLAYING', isPlaying: false })
+        }
+        beginHistoryTransaction(gesture.txKey)
+        gesture.hasStartedTransaction = true
+        suppressNextClickRef.current = true
+      }
+
+      const compPoint = getCompositionPointFromEvent(event.clientX, event.clientY)
+      const pointerParent = applyMatrixToPoint(gesture.invParentWorldMatrix, compPoint)
+
+      if (gesture.mode === 'move') {
+        const dx = pointerParent.x - gesture.startPointerParent.x
+        const dy = pointerParent.y - gesture.startPointerParent.y
+        const edits: Array<{ property: AnimatableProperty; value: KeyframeValue }> = []
+
+        if (gesture.canEditPosX) {
+          edits.push({
+            property: 'position.x',
+            value: roundToPrecision(gesture.initialPosition.x + dx, 1),
+          })
+        }
+        if (gesture.canEditPosY) {
+          edits.push({
+            property: 'position.y',
+            value: roundToPrecision(gesture.initialPosition.y + dy, 1),
+          })
+        }
+
+        if (edits.length > 0) {
+          dispatch({
+            type: 'EDIT_ANIMATABLE_PROPERTIES',
+            layerId: gesture.objectId,
+            edits,
+          })
+        }
+        return
+      }
+
+      if (gesture.mode === 'rotate') {
+        if (!gesture.canEditRotation) {
+          return
+        }
+        const nextRotation = computeRotationAngleDegrees(
+          gesture.initialPosition,
+          pointerParent,
+          gesture.startPointerParent,
+          gesture.initialRotation,
+          event.shiftKey,
+        )
+        dispatch({
+          type: 'EDIT_ANIMATABLE_PROPERTIES',
+          layerId: gesture.objectId,
+          edits: [{ property: 'rotation', value: nextRotation }],
+        })
+        return
+      }
+
+      if (gesture.mode === 'line-endpoint') {
+        const lineHandle =
+          gesture.handle === 'line-start' ? 'line-start' : 'line-end'
+        const pointerLocal = applyMatrixToPoint(gesture.invLineLocalMatrix, pointerParent)
+        const nextGeom = computeLineEndpointGeometry({
+          handle: lineHandle,
+          initialGeometry: gesture.initialGeometry ?? { x1: -80, y1: 0, x2: 80, y2: 0 },
+          pointerLocal,
+          snapAngle: event.shiftKey,
+        })
+        dispatch({
+          type: 'UPDATE_LAYER_GEOMETRY',
+          layerId: gesture.objectId,
+          patch: {
+            x1: nextGeom.x1,
+            y1: nextGeom.y1,
+            x2: nextGeom.x2,
+            y2: nextGeom.y2,
+          },
+        })
+        return
+      }
+
+      if (
+        gesture.mode === 'resize' &&
+        gesture.handle &&
+        gesture.handle !== 'rotate' &&
+        gesture.handle !== 'line-start' &&
+        gesture.handle !== 'line-end'
+      ) {
+        const resized = computeResizedTransform({
+          handle: gesture.handle,
+          objectType: gesture.objectType,
+          localBox: gesture.localBox,
+          initialPosition: gesture.initialPosition,
+          initialScale: gesture.initialScale,
+          rotationDeg: gesture.initialRotation,
+          pointerParent,
+          proportionalModifier: event.shiftKey,
+          canEditScaleX: gesture.canEditScaleX,
+          canEditScaleY: gesture.canEditScaleY,
+          canEditPositionX: gesture.canEditPosX,
+          canEditPositionY: gesture.canEditPosY,
+        })
+
+        const edits: Array<{ property: AnimatableProperty; value: KeyframeValue }> = []
+        if (gesture.canEditScaleX) {
+          edits.push({ property: 'scale.x', value: resized.scale.x })
+        }
+        if (gesture.canEditScaleY) {
+          edits.push({ property: 'scale.y', value: resized.scale.y })
+        }
+        if (gesture.canEditPosX && gesture.canEditPosY) {
+          edits.push({ property: 'position.x', value: resized.position.x })
+          edits.push({ property: 'position.y', value: resized.position.y })
+        }
+
+        if (edits.length > 0) {
+          dispatch({
+            type: 'EDIT_ANIMATABLE_PROPERTIES',
+            layerId: gesture.objectId,
+            edits,
+          })
+        }
+      }
+    },
+    [
+      beginHistoryTransaction,
+      dispatch,
+      getCompositionPointFromEvent,
+      state.isPlaying,
+    ],
+  )
+
+  const handleStagePointerUp = useCallback(
+    (event: ReactPointerEvent<SVGSVGElement>) => {
+      finishGesture(event.pointerId)
+    },
+    [finishGesture],
+  )
+
+  const handleStagePointerCancel = useCallback(
+    (event: ReactPointerEvent<SVGSVGElement>) => {
+      cancelGesture(event.pointerId)
+    },
+    [cancelGesture],
+  )
+
+  const handleStageLostPointerCapture = useCallback(
+    (event: ReactPointerEvent<SVGSVGElement>) => {
+      finishGesture(event.pointerId)
+    },
+    [finishGesture],
+  )
+
+  const handleBackgroundPointerDown = useCallback(() => {
+    suppressNextClickRef.current = false
+  }, [])
+
+  const handleBackgroundClick = useCallback(() => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false
+      return
+    }
+    dispatch({ type: 'SELECT_LAYER', layerId: null })
+  }, [dispatch])
 
   return (
     <section className="stage-viewport" aria-label="Composition Viewport">
@@ -142,7 +811,7 @@ export function StageViewport() {
       <div
         className="viewport-canvas-host"
         ref={canvasHostRef}
-        onClick={() => dispatch({ type: 'SELECT_LAYER', layerId: null })}
+        onClick={handleBackgroundClick}
       >
         <div
           className="composition-frame"
@@ -153,6 +822,7 @@ export function StageViewport() {
           }}
         >
           <AnimationSvgRenderer
+            svgRef={svgRef}
             scene={evaluatedScene}
             width={activeScene.width}
             height={activeScene.height}
@@ -162,7 +832,24 @@ export function StageViewport() {
             effectiveScale={effectiveScale}
             showGrid={state.showGrid}
             showSafeGuides={state.showSafeGuides}
-            onSelectObject={(layerId) => dispatch({ type: 'SELECT_LAYER', layerId })}
+            activeHandle={activeHandle}
+            selectionCapabilities={selectionCapabilities}
+            onSelectObject={(layerId) => {
+              if (layerId === null) {
+                handleBackgroundClick()
+                return
+              }
+              suppressNextClickRef.current = false
+              dispatch({ type: 'SELECT_LAYER', layerId })
+            }}
+            onObjectPointerDown={handleObjectPointerDown}
+            onBackgroundPointerDown={handleBackgroundPointerDown}
+            onBackgroundClick={handleBackgroundClick}
+            onHandlePointerDown={handleHandlePointerDown}
+            onStagePointerMove={handleStagePointerMove}
+            onStagePointerUp={handleStagePointerUp}
+            onStagePointerCancel={handleStagePointerCancel}
+            onStageLostPointerCapture={handleStageLostPointerCapture}
             ariaLabel={`${activeScene.name} composition preview`}
           />
         </div>

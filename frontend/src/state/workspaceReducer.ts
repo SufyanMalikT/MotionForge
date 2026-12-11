@@ -10,11 +10,21 @@ import {
 } from '../engine/animation/keyframeOperations'
 import { frameToSeconds, secondsToFrame } from '../engine/animation/time'
 import {
+  CREATABLE_OBJECT_TYPES,
+  createLayerForObjectType,
+  type CreatableObjectType,
+} from '../engine/animation/objectFactory'
+import {
   applyAnimationObjectToWorkspaceLayer,
   collectSceneLayerKeyframeIds,
   workspaceLayerToAnimationObject,
 } from '../engine/animation/workspaceAdapter'
-import type { AnimatableProperty, EasingType, KeyframeValue } from '../types/animation'
+import type {
+  AnimatableProperty,
+  AnimationGeometryProperties,
+  EasingType,
+  KeyframeValue,
+} from '../types/animation'
 import type {
   LayerAppearance,
   LayerItem,
@@ -39,6 +49,7 @@ export type WorkspaceAction =
   | { type: 'SELECT_SCENE'; sceneId: string }
   | { type: 'SELECT_LAYER'; layerId: string | null }
   | { type: 'SELECT_KEYFRAME'; selection: SelectedKeyframeRef | null }
+  | { type: 'CREATE_OBJECT'; objectType: CreatableObjectType }
   | { type: 'DELETE_LAYER'; layerId: string }
   | { type: 'TOGGLE_LAYER_VISIBLE'; layerId: string }
   | { type: 'TOGGLE_LAYER_LOCKED'; layerId: string }
@@ -52,6 +63,16 @@ export type WorkspaceAction =
       layerId: string
       property: AnimatableProperty
       value: KeyframeValue
+    }
+  | {
+      type: 'EDIT_ANIMATABLE_PROPERTIES'
+      layerId: string
+      edits: Array<{ property: AnimatableProperty; value: KeyframeValue }>
+    }
+  | {
+      type: 'UPDATE_LAYER_GEOMETRY'
+      layerId: string
+      patch: Partial<AnimationGeometryProperties>
     }
   | {
       type: 'UPSERT_KEYFRAME'
@@ -230,6 +251,28 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       }
     }
 
+    case 'CREATE_OBJECT': {
+      if (!(CREATABLE_OBJECT_TYPES as readonly string[]).includes(action.objectType)) {
+        return state
+      }
+      const newLayer = createLayerForObjectType(action.objectType, activeScene)
+      const nextScenes = state.scenes.map((scene) =>
+        scene.id === activeScene.id
+          ? {
+              ...scene,
+              layers: [...scene.layers, newLayer],
+            }
+          : scene,
+      )
+      return {
+        ...state,
+        scenes: nextScenes,
+        selectedLayerId: newLayer.id,
+        selectedKeyframe: null,
+        activeMenu: null,
+      }
+    }
+
     case 'DELETE_LAYER': {
       const targetLayer = findLayerById(activeScene.layers, action.layerId)
       if (!targetLayer) {
@@ -386,6 +429,76 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         scenes: updateActiveSceneLayer(state, action.layerId, (layer) =>
           applyAnimationObjectToWorkspaceLayer(layer, nextAnimObj, safeFps),
         ),
+      }
+    }
+
+    case 'EDIT_ANIMATABLE_PROPERTIES': {
+      const targetLayer = findLayerById(activeScene.layers, action.layerId)
+      if (
+        !targetLayer ||
+        action.edits.length === 0 ||
+        isLayerEffectivelyLocked(activeScene.layers, action.layerId)
+      ) {
+        return state
+      }
+      const animObj = workspaceLayerToAnimationObject(targetLayer, activeScene)
+      let nextAnimObj = animObj
+      let anyApplied = false
+
+      for (const edit of action.edits) {
+        if (hasAnimatedKeyframes(nextAnimObj, edit.property)) {
+          const track = getPropertyTrackKeyframes(nextAnimObj, edit.property)
+          const existingAtPlayhead = findKeyframeAtTime(track, state.currentTime)
+          if (!existingAtPlayhead) {
+            continue
+          }
+          const upsertResult = upsertKeyframe({
+            object: nextAnimObj,
+            property: edit.property,
+            time: existingAtPlayhead.time,
+            value: edit.value,
+            sceneDuration,
+          })
+          if (!upsertResult.ok) {
+            continue
+          }
+          nextAnimObj = upsertResult.value.object
+          anyApplied = true
+        } else {
+          const initResult = setObjectInitialProperty(nextAnimObj, edit.property, edit.value)
+          if (!initResult.ok) {
+            continue
+          }
+          nextAnimObj = initResult.value
+          anyApplied = true
+        }
+      }
+
+      if (!anyApplied) {
+        return state
+      }
+
+      return {
+        ...state,
+        scenes: updateActiveSceneLayer(state, action.layerId, (layer) =>
+          applyAnimationObjectToWorkspaceLayer(layer, nextAnimObj, safeFps),
+        ),
+      }
+    }
+
+    case 'UPDATE_LAYER_GEOMETRY': {
+      if (isLayerEffectivelyLocked(activeScene.layers, action.layerId)) {
+        return state
+      }
+      return {
+        ...state,
+        scenes: updateActiveSceneLayer(state, action.layerId, (layer) => ({
+          ...layer,
+          geometry: {
+            ...layer.geometry,
+            ...action.patch,
+          },
+        })),
       }
     }
 

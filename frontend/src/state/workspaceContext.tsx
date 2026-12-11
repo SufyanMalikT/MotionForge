@@ -37,6 +37,7 @@ interface WorkspaceContextValue {
   redo: () => void
   beginHistoryTransaction: (key: string) => void
   commitHistoryTransaction: (key?: string) => void
+  cancelHistoryTransaction: (key?: string) => void
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
@@ -100,6 +101,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const commitHistoryTransaction = useCallback((key?: string) => {
     historyDispatch({ type: 'COMMIT_HISTORY_TRANSACTION', key })
+  }, [])
+
+  const cancelHistoryTransaction = useCallback((key?: string) => {
+    historyDispatch({ type: 'CANCEL_HISTORY_TRANSACTION', key })
   }, [])
 
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeEnvironmentInfo>({
@@ -284,6 +289,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         redo,
         beginHistoryTransaction,
         commitHistoryTransaction,
+        cancelHistoryTransaction,
       }}
     >
       {children}

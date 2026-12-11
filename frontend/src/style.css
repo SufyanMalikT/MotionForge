@@ -199,6 +199,29 @@ select:focus-visible,
   flex-shrink: 0;
 }
 
+.menu-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--mf-text-secondary);
+  flex-shrink: 0;
+}
+
+.add-object-dropdown {
+  min-width: 164px;
+}
+
+.layers-add-wrapper {
+  position: relative;
+}
+
+.layers-add-dropdown {
+  left: auto;
+  right: 0;
+  min-width: 164px;
+}
+
 .menu-item-label {
   flex: 1;
   white-space: nowrap;
@@ -252,7 +275,8 @@ select:focus-visible,
   border-color: var(--mf-border-strong);
 }
 
-.toolbar-btn.is-active {
+.toolbar-btn.is-active,
+.compact-action-btn.is-active {
   background: var(--mf-accent-soft);
   border-color: var(--mf-accent);
   color: var(--mf-text-primary);
@@ -740,6 +764,9 @@ select:focus-visible,
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 /* Properties Inspector */

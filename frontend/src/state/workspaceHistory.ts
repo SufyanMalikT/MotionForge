@@ -1,7 +1,7 @@
 import { findKeyframeById } from '../engine/animation/keyframeOperations'
 import { frameToSeconds, secondsToFrame } from '../engine/animation/time'
 import { workspaceLayerToAnimationObject } from '../engine/animation/workspaceAdapter'
-import type { PropertyTrackMap } from '../types/animation'
+import type { AnimationGeometryProperties, PropertyTrackMap } from '../types/animation'
 import type {
   LayerItem,
   SceneItem,
@@ -39,15 +39,19 @@ export type WorkspaceHistoryAction =
   | { type: 'REDO' }
   | { type: 'BEGIN_HISTORY_TRANSACTION'; key: string }
   | { type: 'COMMIT_HISTORY_TRANSACTION'; key?: string }
+  | { type: 'CANCEL_HISTORY_TRANSACTION'; key?: string }
 
 const HISTORY_TRACKED_ACTION_TYPES = new Set<WorkspaceAction['type']>([
+  'CREATE_OBJECT',
   'DELETE_LAYER',
   'TOGGLE_LAYER_VISIBLE',
   'TOGGLE_LAYER_LOCKED',
   'UPDATE_LAYER_TRANSFORM',
   'UPDATE_LAYER_APPEARANCE',
   'UPDATE_LAYER_TYPOGRAPHY',
+  'UPDATE_LAYER_GEOMETRY',
   'EDIT_ANIMATABLE_PROPERTY',
+  'EDIT_ANIMATABLE_PROPERTIES',
   'UPSERT_KEYFRAME',
   'UPDATE_KEYFRAME',
   'DELETE_KEYFRAME',
@@ -60,6 +64,7 @@ const TRANSACTION_BREAKING_UI_ACTION_TYPES = new Set<WorkspaceAction['type']>([
 ])
 
 const STRUCTURAL_BREAK_EDIT_ACTION_TYPES = new Set<WorkspaceAction['type']>([
+  'CREATE_OBJECT',
   'DELETE_LAYER',
   'TOGGLE_LAYER_VISIBLE',
   'TOGGLE_LAYER_LOCKED',
@@ -134,6 +139,30 @@ function areAnimatedPropertiesEqual(
   return true
 }
 
+function areGeometriesEqual(
+  a: AnimationGeometryProperties | undefined,
+  b: AnimationGeometryProperties | undefined,
+): boolean {
+  if (a === b) {
+    return true
+  }
+  if (!a || !b) {
+    return false
+  }
+  return (
+    a.width === b.width &&
+    a.height === b.height &&
+    a.radius === b.radius &&
+    a.rx === b.rx &&
+    a.ry === b.ry &&
+    a.x1 === b.x1 &&
+    a.y1 === b.y1 &&
+    a.x2 === b.x2 &&
+    a.y2 === b.y2 &&
+    a.cornerRadius === b.cornerRadius
+  )
+}
+
 function areLayerArraysEqual(a: LayerItem[] | undefined, b: LayerItem[] | undefined): boolean {
   if (a === b) {
     return true
@@ -174,6 +203,7 @@ function areLayerArraysEqual(a: LayerItem[] | undefined, b: LayerItem[] | undefi
       la.typography?.fontWeight !== lb.typography?.fontWeight ||
       la.typography?.letterSpacing !== lb.typography?.letterSpacing ||
       la.typography?.align !== lb.typography?.align ||
+      !areGeometriesEqual(la.geometry, lb.geometry) ||
       !areAnimatedPropertiesEqual(la.animatedProperties, lb.animatedProperties) ||
       !areLayerArraysEqual(la.children, lb.children)
     ) {
@@ -365,6 +395,23 @@ export function workspaceHistoryReducer(
         return state
       }
       return flushTransaction(state)
+    }
+
+    case 'CANCEL_HISTORY_TRANSACTION': {
+      if (!state.transaction) {
+        return state
+      }
+      if (
+        historyAction.key !== undefined &&
+        state.transaction.key !== historyAction.key
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        present: restoreSnapshotIntoPresent(state.present, state.transaction.baseline),
+        transaction: null,
+      }
     }
 
     case 'UNDO': {

@@ -13,7 +13,7 @@ export type PreviewQuality = 'full' | 'half' | 'quarter'
 
 export type WorkspaceLayoutPreset = 'standard' | 'animation' | 'compact'
 
-export type TopMenuId = 'file' | 'edit' | 'view' | 'help'
+export type TopMenuId = 'file' | 'edit' | 'view' | 'add' | 'help'
 
 export interface LayerTransform {
   x: number

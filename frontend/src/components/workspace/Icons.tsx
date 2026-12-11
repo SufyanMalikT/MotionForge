@@ -1,3 +1,4 @@
+import type { CreatableObjectType } from '../../engine/animation/objectFactory'
 import type { LayerKind } from '../../types/workspace'
 
 interface IconProps {
@@ -209,4 +210,50 @@ export function PanelToggleIcon({ side, size = 14 }: IconProps & { side: 'left' 
       {side === 'bottom' && <path d="M2.2 9.5h11.6" />}
     </svg>
   )
+}
+
+export function PlusIcon({ size = 13 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+      <path d="M8 3.2v9.6M3.2 8h9.6" />
+    </svg>
+  )
+}
+
+export function ObjectTypeIcon({
+  type,
+  size = 14,
+}: IconProps & { type: CreatableObjectType }) {
+  switch (type) {
+    case 'RECTANGLE':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+          <rect x="2.5" y="3.5" width="11" height="9" rx="1.6" />
+        </svg>
+      )
+    case 'CIRCLE':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.2" />
+        </svg>
+      )
+    case 'ELLIPSE':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+          <ellipse cx="8" cy="8" rx="5.8" ry="3.8" />
+        </svg>
+      )
+    case 'LINE':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+          <path d="M3 12.5L13 3.5" />
+        </svg>
+      )
+    case 'TEXT':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+          <path d="M3.5 4h9M8 4v8.5M6 12.5h4" />
+        </svg>
+      )
+  }
 }

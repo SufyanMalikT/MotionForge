@@ -1,9 +1,27 @@
-import type { ReactNode } from 'react'
+import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from 'react'
+import {
+  ROTATION_HANDLE_OFFSET_PX,
+  applyMatrixToPoint,
+  computeObjectLocalBounds,
+  getObjectWorldMatrix,
+  getVisibleResizeHandlesForObject,
+  type StagePoint,
+  type StageTransformHandle,
+} from '../../engine/animation/stageTransform'
 import type {
   AnimationTextProperties,
   EvaluatedAnimationObject,
   EvaluatedAnimationScene,
 } from '../../types/animation'
+
+export interface SelectionTransformCapabilities {
+  canMoveX: boolean
+  canMoveY: boolean
+  canScaleX: boolean
+  canScaleY: boolean
+  canRotate: boolean
+  canEditGeometry: boolean
+}
 
 export interface AnimationSvgRendererProps {
   scene: EvaluatedAnimationScene
@@ -15,7 +33,22 @@ export interface AnimationSvgRendererProps {
   effectiveScale?: number
   showGrid?: boolean
   showSafeGuides?: boolean
+  svgRef?: RefObject<SVGSVGElement | null>
+  activeHandle?: StageTransformHandle | null
+  selectionCapabilities?: SelectionTransformCapabilities
   onSelectObject?: (objectId: string | null) => void
+  onObjectPointerDown?: (objectId: string, event: ReactPointerEvent<SVGGElement>) => void
+  onBackgroundPointerDown?: (event: ReactPointerEvent<SVGSVGElement>) => void
+  onBackgroundClick?: () => void
+  onHandlePointerDown?: (
+    objectId: string,
+    handle: StageTransformHandle,
+    event: ReactPointerEvent<SVGElement>,
+  ) => void
+  onStagePointerMove?: (event: ReactPointerEvent<SVGSVGElement>) => void
+  onStagePointerUp?: (event: ReactPointerEvent<SVGSVGElement>) => void
+  onStagePointerCancel?: (event: ReactPointerEvent<SVGSVGElement>) => void
+  onStageLostPointerCapture?: (event: ReactPointerEvent<SVGSVGElement>) => void
   className?: string
   ariaLabel?: string
 }
@@ -27,6 +60,20 @@ const DEFAULT_TEXT_PROPERTIES: AnimationTextProperties = {
   fontWeight: 400,
   letterSpacing: 0,
   align: 'center',
+}
+
+const HANDLE_CURSOR_MAP: Record<StageTransformHandle, string> = {
+  nw: 'nwse-resize',
+  se: 'nwse-resize',
+  ne: 'nesw-resize',
+  sw: 'nesw-resize',
+  n: 'ns-resize',
+  s: 'ns-resize',
+  e: 'ew-resize',
+  w: 'ew-resize',
+  rotate: 'grab',
+  'line-start': 'move',
+  'line-end': 'move',
 }
 
 function getObjectTransformAttr(obj: EvaluatedAnimationObject): string {
@@ -55,95 +102,57 @@ function getTextAnchor(align: AnimationTextProperties['align']): 'start' | 'midd
   }
 }
 
-function computeSelectionBoxDimensions(
+function getAccumulatedState(
   obj: EvaluatedAnimationObject,
-  childrenByParent: Map<string | null, EvaluatedAnimationObject[]>,
-): { x: number; y: number; width: number; height: number } {
-  const geom = obj.properties.geometry
-  switch (obj.type) {
-    case 'TEXT': {
-      const text = obj.properties.text ?? DEFAULT_TEXT_PROPERTIES
-      const boxW = Math.max(120, text.content.length * (text.fontSize * 0.56))
-      const boxH = text.fontSize * 1.4
-      const offsetX =
-        text.align === 'left' ? 0 : text.align === 'right' ? -boxW : -boxW / 2
-      return { x: offsetX, y: -boxH / 2, width: boxW, height: boxH }
-    }
-    case 'RECTANGLE': {
-      const boxW = geom?.width ?? 160
-      const boxH = geom?.height ?? 100
-      return { x: -boxW / 2, y: -boxH / 2, width: boxW, height: boxH }
-    }
-    case 'CIRCLE': {
-      const r = geom?.radius ?? 50
-      return { x: -r, y: -r, width: r * 2, height: r * 2 }
-    }
-    case 'ELLIPSE': {
-      const rx = geom?.rx ?? 80
-      const ry = geom?.ry ?? 45
-      return { x: -rx, y: -ry, width: rx * 2, height: ry * 2 }
-    }
-    case 'LINE': {
-      const x1 = geom?.x1 ?? -80
-      const y1 = geom?.y1 ?? 0
-      const x2 = geom?.x2 ?? 80
-      const y2 = geom?.y2 ?? 0
-      const minX = Math.min(x1, x2) - 8
-      const minY = Math.min(y1, y2) - 8
-      const boxW = Math.max(16, Math.abs(x2 - x1) + 16)
-      const boxH = Math.max(16, Math.abs(y2 - y1) + 16)
-      return { x: minX, y: minY, width: boxW, height: boxH }
-    }
-    case 'GROUP': {
-      const children = childrenByParent.get(obj.id) ?? []
-      if (children.length === 0) {
-        return { x: -120, y: -80, width: 240, height: 160 }
-      }
-      let minX = Infinity
-      let minY = Infinity
-      let maxX = -Infinity
-      let maxY = -Infinity
-      for (const child of children) {
-        const childBox = computeSelectionBoxDimensions(child, childrenByParent)
-        const cx = child.properties.position.x
-        const cy = child.properties.position.y
-        const sx = Math.abs(child.properties.scale.x) / 100
-        const sy = Math.abs(child.properties.scale.y) / 100
-        minX = Math.min(minX, cx + childBox.x * sx)
-        minY = Math.min(minY, cy + childBox.y * sy)
-        maxX = Math.max(maxX, cx + (childBox.x + childBox.width) * sx)
-        maxY = Math.max(maxY, cy + (childBox.y + childBox.height) * sy)
-      }
-      if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
-        return { x: -120, y: -80, width: 240, height: 160 }
-      }
-      return {
-        x: minX - 10,
-        y: minY - 10,
-        width: Math.max(40, maxX - minX + 20),
-        height: Math.max(40, maxY - minY + 20),
-      }
-    }
-  }
-}
-
-function getAccumulatedTransformChain(
-  obj: EvaluatedAnimationObject,
-  byId: Map<string, EvaluatedAnimationObject>,
-): { transform: string; effectivelyVisible: boolean } {
-  const chain: EvaluatedAnimationObject[] = []
+  byId: ReadonlyMap<string, EvaluatedAnimationObject>,
+): { effectivelyVisible: boolean; effectivelyLocked: boolean } {
   const visited = new Set<string>()
   let cursor: EvaluatedAnimationObject | undefined = obj
+  let effectivelyVisible = true
+  let effectivelyLocked = false
 
   while (cursor && !visited.has(cursor.id)) {
     visited.add(cursor.id)
-    chain.unshift(cursor)
+    if (!cursor.properties.visible) {
+      effectivelyVisible = false
+    }
+    if (cursor.properties.locked) {
+      effectivelyLocked = true
+    }
     cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined
   }
 
-  return {
-    transform: chain.map(getObjectTransformAttr).join(' '),
-    effectivelyVisible: chain.every((node) => node.properties.visible),
+  return { effectivelyVisible, effectivelyLocked }
+}
+
+function getHandleLocalCoordinates(
+  handle: Exclude<StageTransformHandle, 'rotate' | 'line-start' | 'line-end'>,
+  box: { x: number; y: number; width: number; height: number },
+): StagePoint {
+  const left = box.x
+  const cx = box.x + box.width / 2
+  const right = box.x + box.width
+  const top = box.y
+  const cy = box.y + box.height / 2
+  const bottom = box.y + box.height
+
+  switch (handle) {
+    case 'nw':
+      return { x: left, y: top }
+    case 'n':
+      return { x: cx, y: top }
+    case 'ne':
+      return { x: right, y: top }
+    case 'e':
+      return { x: right, y: cy }
+    case 'se':
+      return { x: right, y: bottom }
+    case 's':
+      return { x: cx, y: bottom }
+    case 'sw':
+      return { x: left, y: bottom }
+    case 'w':
+      return { x: left, y: cy }
   }
 }
 
@@ -157,7 +166,18 @@ export function AnimationSvgRenderer({
   effectiveScale = 1,
   showGrid = false,
   showSafeGuides = false,
+  svgRef,
+  activeHandle = null,
+  selectionCapabilities,
   onSelectObject,
+  onObjectPointerDown,
+  onBackgroundPointerDown,
+  onBackgroundClick,
+  onHandlePointerDown,
+  onStagePointerMove,
+  onStagePointerUp,
+  onStagePointerCancel,
+  onStageLostPointerCapture,
   className = 'composition-svg',
   ariaLabel,
 }: AnimationSvgRendererProps) {
@@ -282,6 +302,7 @@ export function AnimationSvgRenderer({
   const renderObjectNode = (
     obj: EvaluatedAnimationObject,
     visited: Set<string>,
+    ancestorLocked: boolean,
   ): ReactNode => {
     if (!obj.properties.visible || visited.has(obj.id)) {
       return null
@@ -291,29 +312,71 @@ export function AnimationSvgRenderer({
     nextVisited.add(obj.id)
 
     const children = childrenByParent.get(obj.id) ?? []
-    const isSelectable = Boolean(onSelectObject) && !nonSelectableObjectIds?.has(obj.id)
+    const effectivelyLocked = ancestorLocked || obj.properties.locked
+    const isBlockedFromStageSelection =
+      Boolean(nonSelectableObjectIds?.has(obj.id)) || effectivelyLocked
+    const isSelectable =
+      !isBlockedFromStageSelection && Boolean(onSelectObject || onObjectPointerDown)
 
     return (
       <g
         key={obj.id}
         data-object-id={obj.id}
         data-object-type={obj.type}
+        data-locked={effectivelyLocked ? 'true' : undefined}
         transform={getObjectTransformAttr(obj)}
         opacity={normalizeUnitOpacity(obj.properties.opacity)}
-        style={isSelectable ? { cursor: 'pointer' } : undefined}
-        onClick={
+        pointerEvents={isBlockedFromStageSelection ? 'none' : undefined}
+        style={
           isSelectable
+            ? { cursor: onObjectPointerDown ? 'move' : 'pointer' }
+            : undefined
+        }
+        onPointerDown={
+          isSelectable && onObjectPointerDown
+            ? (event) => {
+                onObjectPointerDown(obj.id, event)
+              }
+            : undefined
+        }
+        onClick={
+          isSelectable && onSelectObject
             ? (event) => {
                 event.stopPropagation()
-                onSelectObject?.(obj.id)
+                onSelectObject(obj.id)
               }
             : undefined
         }
       >
         {renderObjectGeometry(obj)}
-        {children.map((child) => renderObjectNode(child, nextVisited))}
+        {children.map((child) => renderObjectNode(child, nextVisited, effectivelyLocked))}
       </g>
     )
+  }
+
+  const isHandleEnabled = (
+    handle: StageTransformHandle,
+    objectType: EvaluatedAnimationObject['type'],
+  ): boolean => {
+    if (!selectionCapabilities) {
+      return true
+    }
+    if (handle === 'rotate') {
+      return selectionCapabilities.canRotate
+    }
+    if (handle === 'line-start' || handle === 'line-end') {
+      return selectionCapabilities.canEditGeometry
+    }
+    if (objectType === 'CIRCLE') {
+      return selectionCapabilities.canScaleX && selectionCapabilities.canScaleY
+    }
+    if (handle === 'e' || handle === 'w') {
+      return selectionCapabilities.canScaleX
+    }
+    if (handle === 'n' || handle === 's') {
+      return selectionCapabilities.canScaleY
+    }
+    return selectionCapabilities.canScaleX || selectionCapabilities.canScaleY
   }
 
   const renderSelectionBox = (): ReactNode => {
@@ -326,44 +389,184 @@ export function AnimationSvgRenderer({
       return null
     }
 
-    const { transform, effectivelyVisible } = getAccumulatedTransformChain(selectedObj, byId)
+    const { effectivelyVisible, effectivelyLocked } = getAccumulatedState(selectedObj, byId)
     if (!effectivelyVisible) {
       return null
     }
 
-    const box = computeSelectionBoxDimensions(selectedObj, childrenByParent)
-    const strokeColor = selectedObj.properties.locked ? '#8b95a7' : '#6992f5'
+    const worldMatrix = getObjectWorldMatrix(selectedObj, byId)
+    const strokeColor = effectivelyLocked ? '#8b95a7' : '#6992f5'
+    const strokeWidth = 2 / safeEffectiveScale
+    const dashPattern = `${6 / safeEffectiveScale} ${4 / safeEffectiveScale}`
     const handleSize = 8 / safeEffectiveScale
+    const handleRadius = 4.5 / safeEffectiveScale
+    const handleStrokeWidth = 1.5 / safeEffectiveScale
+
+    if (selectedObj.type === 'LINE') {
+      const geom = selectedObj.properties.geometry
+      const p1 = applyMatrixToPoint(worldMatrix, {
+        x: geom?.x1 ?? -80,
+        y: geom?.y1 ?? 0,
+      })
+      const p2 = applyMatrixToPoint(worldMatrix, {
+        x: geom?.x2 ?? 80,
+        y: geom?.y2 ?? 0,
+      })
+
+      return (
+        <g
+          data-role="selection-overlay"
+          data-locked={effectivelyLocked ? 'true' : undefined}
+          pointerEvents="none"
+        >
+          <line
+            x1={p1.x}
+            y1={p1.y}
+            x2={p2.x}
+            y2={p2.y}
+            stroke={strokeColor}
+            strokeWidth={strokeWidth}
+            strokeDasharray={dashPattern}
+          />
+          {!effectivelyLocked &&
+            (['line-start', 'line-end'] as const).map((handle) => {
+              const pt = handle === 'line-start' ? p1 : p2
+              const enabled = isHandleEnabled(handle, selectedObj.type)
+              const isActive = activeHandle === handle
+              return (
+                <circle
+                  key={handle}
+                  data-handle={handle}
+                  data-disabled={!enabled ? 'true' : undefined}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={handleRadius * 1.2}
+                  fill={isActive ? '#6992f5' : '#eef2fb'}
+                  stroke={isActive ? '#ffffff' : strokeColor}
+                  strokeWidth={handleStrokeWidth}
+                  opacity={enabled ? 1 : 0.45}
+                  pointerEvents="all"
+                  style={{ cursor: enabled ? HANDLE_CURSOR_MAP[handle] : 'not-allowed' }}
+                  onPointerDown={
+                    onHandlePointerDown
+                      ? (event) => onHandlePointerDown(selectedObj.id, handle, event)
+                      : undefined
+                  }
+                />
+              )
+            })}
+        </g>
+      )
+    }
+
+    const box = computeObjectLocalBounds(selectedObj, childrenByParent)
+    const nw = applyMatrixToPoint(worldMatrix, { x: box.x, y: box.y })
+    const ne = applyMatrixToPoint(worldMatrix, { x: box.x + box.width, y: box.y })
+    const se = applyMatrixToPoint(worldMatrix, {
+      x: box.x + box.width,
+      y: box.y + box.height,
+    })
+    const sw = applyMatrixToPoint(worldMatrix, { x: box.x, y: box.y + box.height })
+    const center = applyMatrixToPoint(worldMatrix, {
+      x: box.x + box.width / 2,
+      y: box.y + box.height / 2,
+    })
+    const topMid = applyMatrixToPoint(worldMatrix, {
+      x: box.x + box.width / 2,
+      y: box.y,
+    })
+
+    const upVecX = topMid.x - center.x
+    const upVecY = topMid.y - center.y
+    const upLen = Math.hypot(upVecX, upVecY)
+    const unitUpX = upLen > 1e-4 ? upVecX / upLen : 0
+    const unitUpY = upLen > 1e-4 ? upVecY / upLen : -1
+    const rotOffset = ROTATION_HANDLE_OFFSET_PX / safeEffectiveScale
+    const rotHandlePos: StagePoint = {
+      x: topMid.x + unitUpX * rotOffset,
+      y: topMid.y + unitUpY * rotOffset,
+    }
+
+    const resizeHandles = getVisibleResizeHandlesForObject(selectedObj.type).filter(
+      (handle): handle is Exclude<StageTransformHandle, 'rotate' | 'line-start' | 'line-end'> =>
+        handle !== 'rotate' && handle !== 'line-start' && handle !== 'line-end',
+    )
+    const rotateEnabled = isHandleEnabled('rotate', selectedObj.type)
 
     return (
-      <g data-role="selection-overlay" transform={transform} pointerEvents="none">
-        <rect
-          x={box.x}
-          y={box.y}
-          width={box.width}
-          height={box.height}
+      <g
+        data-role="selection-overlay"
+        data-locked={effectivelyLocked ? 'true' : undefined}
+        pointerEvents="none"
+      >
+        <polygon
+          points={`${nw.x},${nw.y} ${ne.x},${ne.y} ${se.x},${se.y} ${sw.x},${sw.y}`}
           fill="none"
           stroke={strokeColor}
-          strokeWidth={2 / safeEffectiveScale}
-          strokeDasharray={`${6 / safeEffectiveScale} ${4 / safeEffectiveScale}`}
+          strokeWidth={strokeWidth}
+          strokeDasharray={dashPattern}
         />
-        {[
-          [box.x, box.y],
-          [box.x + box.width, box.y],
-          [box.x, box.y + box.height],
-          [box.x + box.width, box.y + box.height],
-        ].map(([cx, cy], index) => (
-          <rect
-            key={index}
-            x={cx - handleSize / 2}
-            y={cy - handleSize / 2}
-            width={handleSize}
-            height={handleSize}
-            fill="#eef2fb"
-            stroke={strokeColor}
-            strokeWidth={1.5 / safeEffectiveScale}
-          />
-        ))}
+
+        {!effectivelyLocked && (
+          <>
+            <line
+              x1={topMid.x}
+              y1={topMid.y}
+              x2={rotHandlePos.x}
+              y2={rotHandlePos.y}
+              stroke={strokeColor}
+              strokeWidth={handleStrokeWidth}
+              opacity={rotateEnabled ? 0.9 : 0.4}
+            />
+            <circle
+              data-handle="rotate"
+              data-disabled={!rotateEnabled ? 'true' : undefined}
+              cx={rotHandlePos.x}
+              cy={rotHandlePos.y}
+              r={handleRadius}
+              fill={activeHandle === 'rotate' ? '#6992f5' : '#eef2fb'}
+              stroke={activeHandle === 'rotate' ? '#ffffff' : strokeColor}
+              strokeWidth={handleStrokeWidth}
+              opacity={rotateEnabled ? 1 : 0.45}
+              pointerEvents="all"
+              style={{ cursor: rotateEnabled ? HANDLE_CURSOR_MAP.rotate : 'not-allowed' }}
+              onPointerDown={
+                onHandlePointerDown
+                  ? (event) => onHandlePointerDown(selectedObj.id, 'rotate', event)
+                  : undefined
+              }
+            />
+
+            {resizeHandles.map((handle) => {
+              const localPt = getHandleLocalCoordinates(handle, box)
+              const pt = applyMatrixToPoint(worldMatrix, localPt)
+              const enabled = isHandleEnabled(handle, selectedObj.type)
+              const isActive = activeHandle === handle
+              return (
+                <rect
+                  key={handle}
+                  data-handle={handle}
+                  data-disabled={!enabled ? 'true' : undefined}
+                  x={pt.x - handleSize / 2}
+                  y={pt.y - handleSize / 2}
+                  width={handleSize}
+                  height={handleSize}
+                  fill={isActive ? '#6992f5' : '#eef2fb'}
+                  stroke={isActive ? '#ffffff' : strokeColor}
+                  strokeWidth={handleStrokeWidth}
+                  opacity={enabled ? 1 : 0.45}
+                  pointerEvents="all"
+                  style={{ cursor: enabled ? HANDLE_CURSOR_MAP[handle] : 'not-allowed' }}
+                  onPointerDown={
+                    onHandlePointerDown
+                      ? (event) => onHandlePointerDown(selectedObj.id, handle, event)
+                      : undefined
+                  }
+                />
+              )
+            })}
+          </>
+        )}
       </g>
     )
   }
@@ -372,18 +575,27 @@ export function AnimationSvgRenderer({
 
   return (
     <svg
+      ref={svgRef}
       className={className}
       viewBox={`0 0 ${safeWidth} ${safeHeight}`}
       preserveAspectRatio="xMidYMid meet"
       role="img"
       aria-label={ariaLabel ?? `${scene.sceneId} composition preview`}
-      onClick={
-        onSelectObject
-          ? () => {
-              onSelectObject(null)
-            }
-          : undefined
-      }
+      onPointerDown={onBackgroundPointerDown}
+      onPointerMove={onStagePointerMove}
+      onPointerUp={onStagePointerUp}
+      onPointerCancel={onStagePointerCancel}
+      onLostPointerCapture={onStageLostPointerCapture}
+      onClick={(event) => {
+        if (onBackgroundClick) {
+          event.stopPropagation()
+          onBackgroundClick()
+          return
+        }
+        if (onSelectObject) {
+          onSelectObject(null)
+        }
+      }}
     >
       <defs>
         <pattern id="mf-grid-pattern" width="120" height="120" patternUnits="userSpaceOnUse">
@@ -406,7 +618,7 @@ export function AnimationSvgRenderer({
         fill={background}
       />
 
-      {rootObjects.map((obj) => renderObjectNode(obj, new Set<string>()))}
+      {rootObjects.map((obj) => renderObjectNode(obj, new Set<string>(), false))}
 
       {showGrid && (
         <g data-role="viewport-grid" pointerEvents="none">

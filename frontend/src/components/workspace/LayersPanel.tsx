@@ -1,3 +1,9 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  CREATABLE_OBJECT_METADATA,
+  CREATABLE_OBJECT_TYPES,
+  type CreatableObjectType,
+} from '../../engine/animation/objectFactory'
 import {
   getDirectChildren,
   getTopLevelLayers,
@@ -6,10 +12,42 @@ import {
 } from '../../state/layerTree'
 import { useWorkspace } from '../../state/workspaceContext'
 import type { LayerItem } from '../../types/workspace'
-import { ChevronIcon, EyeIcon, LayerKindIcon, LockIcon } from './Icons'
+import { ChevronIcon, EyeIcon, LayerKindIcon, LockIcon, ObjectTypeIcon } from './Icons'
 
 export function LayersPanel() {
   const { state, dispatch, activeScene } = useWorkspace()
+  const [addMenuOpen, setAddMenuOpen] = useState(false)
+  const addMenuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!addMenuOpen) {
+      return
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (addMenuRef.current && !addMenuRef.current.contains(event.target as Node)) {
+        setAddMenuOpen(false)
+      }
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setAddMenuOpen(false)
+      }
+    }
+
+    window.addEventListener('mousedown', handlePointerDown)
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [addMenuOpen])
+
+  const handleCreateObject = (objectType: CreatableObjectType) => {
+    dispatch({ type: 'CREATE_OBJECT', objectType })
+    setAddMenuOpen(false)
+  }
 
   if (state.leftPanelCollapsed) {
     return (
@@ -165,15 +203,45 @@ export function LayersPanel() {
       <section className="panel-section layers-section" aria-label="Layer hierarchy">
         <div className="section-subheader">
           <span className="section-label">Layers</span>
-          <button
-            type="button"
-            className="compact-action-btn is-placeholder"
-            disabled
-            aria-disabled="true"
-            title="Add Layer — disabled visual placeholder (layer creation scheduled for Phase 3)"
-          >
-            + Add Layer
-          </button>
+          <div className="layers-add-wrapper" ref={addMenuRef}>
+            <button
+              type="button"
+              className={`compact-action-btn ${addMenuOpen ? 'is-active' : ''}`}
+              aria-label="Add Layer"
+              aria-expanded={addMenuOpen}
+              aria-haspopup="menu"
+              title="Add shape or text layer to the active scene"
+              onClick={() => setAddMenuOpen((open) => !open)}
+            >
+              + Add Layer
+            </button>
+            {addMenuOpen && (
+              <div
+                className="menu-dropdown layers-add-dropdown"
+                role="menu"
+                aria-label="Add layer object menu"
+              >
+                {CREATABLE_OBJECT_TYPES.map((objectType) => {
+                  const meta = CREATABLE_OBJECT_METADATA[objectType]
+                  return (
+                    <button
+                      key={objectType}
+                      type="button"
+                      role="menuitem"
+                      className="menu-item"
+                      title={meta.tooltip}
+                      onClick={() => handleCreateObject(objectType)}
+                    >
+                      <span className="menu-item-icon" aria-hidden="true">
+                        <ObjectTypeIcon type={objectType} size={13} />
+                      </span>
+                      <span className="menu-item-label">{meta.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="layers-tree" role="tree" aria-label="Composition layers">
