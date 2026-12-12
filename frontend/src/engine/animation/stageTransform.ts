@@ -46,6 +46,33 @@ export type AffineMatrix2D = readonly [number, number, number, number, number, n
 
 export const IDENTITY_MATRIX_2D: AffineMatrix2D = [1, 0, 0, 1, 0, 0]
 
+/**
+ * Numerical tolerance for linear column norms and scale magnitudes in 2D affine decomposition.
+ * Values at or below this threshold are treated as degenerate/rank-deficient to prevent division by zero.
+ */
+export const AFFINE_MATRIX_EPSILON = 1e-10
+
+/**
+ * Numerical tolerance in degrees below which skewX is treated as zero for SVG transform output
+ * and clean transform decomposition.
+ */
+export const SKEW_ZERO_EPSILON_DEG = 1e-6
+
+/**
+ * Maximum supported horizontal skew angle in degrees. Clamping within [-89.9, 89.9]
+ * prevents tan(skewX) singularities near ±90° while supporting shear ratios up to ~572.96.
+ */
+export const MAX_SKEW_X_DEG = 89.9
+
+export interface AffineTransformComponents {
+  x: number
+  y: number
+  scaleX: number
+  scaleY: number
+  rotation: number
+  skewX: number
+}
+
 export const MIN_VISUAL_SIZE_PX = 16
 export const MIN_LINE_LENGTH_PX = 12
 export const ROTATION_HANDLE_OFFSET_PX = 28
@@ -105,14 +132,166 @@ export function multiplyMatrices2D(m1: AffineMatrix2D, m2: AffineMatrix2D): Affi
   ]
 }
 
+function sanitizeFinite(value: number | undefined, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback
+  }
+  return Object.is(value, -0) ? 0 : value
+}
+
+export function clampSkewXDegrees(skewX: number): number {
+  const finite = sanitizeFinite(skewX, 0)
+  return Math.max(-MAX_SKEW_X_DEG, Math.min(MAX_SKEW_X_DEG, finite))
+}
+
+/**
+ * Composes a 2D affine matrix using the canonical MotionForge convention:
+ *   M = T(x, y) · R(rotation) · SkewX(skewX) · S(scaleX / 100, scaleY / 100)
+ *
+ * Zero-skew inputs produce the exact T · R · S matrix without floating-point skew drift.
+ */
+export function composeAffineMatrix2D(
+  components: Omit<AffineTransformComponents, 'skewX'> & { skewX?: number },
+): AffineMatrix2D {
+  const tx = sanitizeFinite(components.x, 0)
+  const ty = sanitizeFinite(components.y, 0)
+  const sx = sanitizeFinite(components.scaleX, 100) / 100
+  const sy = sanitizeFinite(components.scaleY, 100) / 100
+  const rotDeg = sanitizeFinite(components.rotation, 0)
+  const skewDeg = clampSkewXDegrees(components.skewX ?? 0)
+
+  const rotRad = (rotDeg * Math.PI) / 180
+  const cos = Math.cos(rotRad)
+  const sin = Math.sin(rotRad)
+
+  if (skewDeg === 0) {
+    return [
+      sanitizeFinite(cos * sx, 0),
+      sanitizeFinite(sin * sx, 0),
+      sanitizeFinite(-sin * sy, 0),
+      sanitizeFinite(cos * sy, 0),
+      tx,
+      ty,
+    ]
+  }
+
+  const tanSkew = Math.tan((skewDeg * Math.PI) / 180)
+  return [
+    sanitizeFinite(cos * sx, 0),
+    sanitizeFinite(sin * sx, 0),
+    sanitizeFinite(sy * (cos * tanSkew - sin), 0),
+    sanitizeFinite(sy * (sin * tanSkew + cos), 0),
+    tx,
+    ty,
+  ]
+}
+
+/**
+ * Decomposes a 2D affine matrix [a, b, c, d, e, f] via exact QR factorization into:
+ *   M = T(x, y) · R(rotation) · SkewX(skewX) · S(scaleX / 100, scaleY / 100)
+ *
+ * Supports negative scales / mirrored transforms (via signed scaleY), singular or rank-deficient
+ * matrices, and near-singular shear safely without ever producing NaN or Infinity.
+ */
+export function decomposeAffineMatrix2D(matrix: AffineMatrix2D): AffineTransformComponents {
+  const [rawA, rawB, rawC, rawD, rawE, rawF] = matrix
+  const x = sanitizeFinite(rawE, 0)
+  const y = sanitizeFinite(rawF, 0)
+
+  if (
+    !Number.isFinite(rawA) ||
+    !Number.isFinite(rawB) ||
+    !Number.isFinite(rawC) ||
+    !Number.isFinite(rawD)
+  ) {
+    return { x, y, scaleX: 0, scaleY: 0, rotation: 0, skewX: 0 }
+  }
+
+  const a = rawA
+  const b = rawB
+  const c = rawC
+  const d = rawD
+
+  const sx = Math.hypot(a, b)
+  const col2Norm = Math.hypot(c, d)
+  const det = a * d - b * c
+
+  if (sx > AFFINE_MATRIX_EPSILON) {
+    const ux = a / sx
+    const uy = b / sx
+    const rotRad = Math.atan2(b, a)
+    let rotationDeg = sanitizeFinite((rotRad * 180) / Math.PI, 0)
+    if (Math.abs(rotationDeg) < 1e-12) {
+      rotationDeg = 0
+    }
+
+    const rawSy = det / sx
+    if (Math.abs(rawSy) <= AFFINE_MATRIX_EPSILON) {
+      return {
+        x,
+        y,
+        scaleX: sanitizeFinite(sx * 100, 0),
+        scaleY: 0,
+        rotation: rotationDeg,
+        skewX: 0,
+      }
+    }
+
+    const shearProjection = ux * c + uy * d
+    const tanSkew = shearProjection / rawSy
+    let skewXDeg = sanitizeFinite((Math.atan(tanSkew) * 180) / Math.PI, 0)
+    if (Math.abs(skewXDeg) < 1e-9) {
+      skewXDeg = 0
+    } else {
+      skewXDeg = clampSkewXDegrees(skewXDeg)
+    }
+
+    return {
+      x,
+      y,
+      scaleX: sanitizeFinite(sx * 100, 0),
+      scaleY: sanitizeFinite(rawSy * 100, 0),
+      rotation: rotationDeg,
+      skewX: skewXDeg,
+    }
+  }
+
+  if (col2Norm > AFFINE_MATRIX_EPSILON) {
+    const rotRad = Math.atan2(-c, d)
+    let rotationDeg = sanitizeFinite((rotRad * 180) / Math.PI, 0)
+    if (Math.abs(rotationDeg) < 1e-12) {
+      rotationDeg = 0
+    }
+    return {
+      x,
+      y,
+      scaleX: 0,
+      scaleY: sanitizeFinite(col2Norm * 100, 0),
+      rotation: rotationDeg,
+      skewX: 0,
+    }
+  }
+
+  return {
+    x,
+    y,
+    scaleX: 0,
+    scaleY: 0,
+    rotation: 0,
+    skewX: 0,
+  }
+}
+
 export function createObjectLocalMatrix(obj: EvaluatedAnimationObject): AffineMatrix2D {
-  const { position, rotation, scale } = obj.properties
-  const rad = (rotation * Math.PI) / 180
-  const cos = Math.cos(rad)
-  const sin = Math.sin(rad)
-  const sx = scale.x / 100
-  const sy = scale.y / 100
-  return [cos * sx, sin * sx, -sin * sy, cos * sy, position.x, position.y]
+  const { position, rotation, scale, skewX } = obj.properties
+  return composeAffineMatrix2D({
+    x: position.x,
+    y: position.y,
+    scaleX: scale.x,
+    scaleY: scale.y,
+    rotation,
+    skewX: skewX ?? 0,
+  })
 }
 
 export function applyMatrixToPoint(m: AffineMatrix2D, p: StagePoint): StagePoint {
@@ -226,14 +405,22 @@ export function computeObjectLocalBounds(
       let maxY = -Infinity
       for (const child of children) {
         const childBox = computeObjectLocalBounds(child, childrenByParent)
-        const cx = child.properties.position.x
-        const cy = child.properties.position.y
-        const sx = Math.abs(child.properties.scale.x) / 100
-        const sy = Math.abs(child.properties.scale.y) / 100
-        minX = Math.min(minX, cx + childBox.x * sx)
-        minY = Math.min(minY, cy + childBox.y * sy)
-        maxX = Math.max(maxX, cx + (childBox.x + childBox.width) * sx)
-        maxY = Math.max(maxY, cy + (childBox.y + childBox.height) * sy)
+        const childMatrix = createObjectLocalMatrix(child)
+        const corners: StagePoint[] = [
+          applyMatrixToPoint(childMatrix, { x: childBox.x, y: childBox.y }),
+          applyMatrixToPoint(childMatrix, { x: childBox.x + childBox.width, y: childBox.y }),
+          applyMatrixToPoint(childMatrix, {
+            x: childBox.x + childBox.width,
+            y: childBox.y + childBox.height,
+          }),
+          applyMatrixToPoint(childMatrix, { x: childBox.x, y: childBox.y + childBox.height }),
+        ]
+        for (const pt of corners) {
+          minX = Math.min(minX, pt.x)
+          minY = Math.min(minY, pt.y)
+          maxX = Math.max(maxX, pt.x)
+          maxY = Math.max(maxY, pt.y)
+        }
       }
       if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
         return { x: -120, y: -80, width: 240, height: 160 }
@@ -264,13 +451,29 @@ export function getVisibleResizeHandlesForObject(
   }
 }
 
-function rotatePoint2D(x: number, y: number, angleDeg: number): StagePoint {
-  const rad = (angleDeg * Math.PI) / 180
-  const cos = Math.cos(rad)
-  const sin = Math.sin(rad)
+function applyShearedRotationBasis(
+  x: number,
+  y: number,
+  cosRot: number,
+  sinRot: number,
+  tanSkew: number,
+): StagePoint {
   return {
-    x: x * cos - y * sin,
-    y: x * sin + y * cos,
+    x: x * cosRot + y * (cosRot * tanSkew - sinRot),
+    y: x * sinRot + y * (sinRot * tanSkew + cosRot),
+  }
+}
+
+function applyInverseShearedRotationBasis(
+  x: number,
+  y: number,
+  cosRot: number,
+  sinRot: number,
+  tanSkew: number,
+): StagePoint {
+  return {
+    x: x * (sinRot * tanSkew + cosRot) + y * (sinRot - cosRot * tanSkew),
+    y: -x * sinRot + y * cosRot,
   }
 }
 
@@ -287,6 +490,7 @@ export interface ResizeComputationInput {
   initialPosition: StagePoint
   initialScale: StagePoint
   rotationDeg: number
+  skewXDeg?: number
   pointerParent: StagePoint
   proportionalModifier: boolean
   canEditScaleX: boolean
@@ -325,8 +529,9 @@ function getHandleDirection(
 
 /**
  * Computes new scale (and anchored position) in parent coordinate space
- * while respecting minimum visual dimensions, object-type aspect constraints
- * (e.g. CIRCLE stays uniform), Shift proportional resizing, and animated-axis locks.
+ * while respecting skewX, mirrored negative scales, minimum visual dimensions,
+ * object-type aspect constraints (e.g. CIRCLE stays uniform), Shift proportional
+ * resizing, and animated-axis locks.
  */
 export function computeResizedTransform(
   input: ResizeComputationInput,
@@ -338,6 +543,7 @@ export function computeResizedTransform(
     initialPosition,
     initialScale,
     rotationDeg,
+    skewXDeg = 0,
     pointerParent,
     proportionalModifier,
     canEditScaleX,
@@ -365,16 +571,27 @@ export function computeResizedTransform(
     return { position: initialPosition, scale: initialScale }
   }
 
+  const rotRad = (sanitizeFinite(rotationDeg, 0) * Math.PI) / 180
+  const cosRot = Math.cos(rotRad)
+  const sinRot = Math.sin(rotRad)
+  const clampedSkew = clampSkewXDegrees(skewXDeg)
+  const tanSkew =
+    Math.abs(clampedSkew) > SKEW_ZERO_EPSILON_DEG
+      ? Math.tan((clampedSkew * Math.PI) / 180)
+      : 0
+
   const anchorFractionX = dirX === 1 ? 0 : dirX === -1 ? 1 : 0.5
   const anchorFractionY = dirY === 1 ? 0 : dirY === -1 ? 1 : 0.5
   const anchorUnscaledX = localBox.x + localBox.width * anchorFractionX
   const anchorUnscaledY = localBox.y + localBox.height * anchorFractionY
 
   const canAnchorMoveCenter = canEditPositionX && canEditPositionY
-  const anchorRotatedOffset = rotatePoint2D(
-    anchorUnscaledX * sx0,
-    anchorUnscaledY * sy0,
-    rotationDeg,
+  const anchorRotatedOffset = applyShearedRotationBasis(
+    anchorUnscaledX * signX * sx0,
+    anchorUnscaledY * signY * sy0,
+    cosRot,
+    sinRot,
+    tanSkew,
   )
   const anchorParent: StagePoint = canAnchorMoveCenter
     ? {
@@ -385,21 +602,27 @@ export function computeResizedTransform(
 
   const deltaParentX = pointerParent.x - anchorParent.x
   const deltaParentY = pointerParent.y - anchorParent.y
-  const localFromAnchor = rotatePoint2D(deltaParentX, deltaParentY, -rotationDeg)
+  const localFromAnchor = applyInverseShearedRotationBasis(
+    deltaParentX,
+    deltaParentY,
+    cosRot,
+    sinRot,
+    tanSkew,
+  )
 
   let nextVisualW = initVisualW
   let nextVisualH = initVisualH
 
   if (dirX !== 0 && canEditScaleX) {
     const rawW = canAnchorMoveCenter
-      ? dirX * localFromAnchor.x
+      ? dirX * signX * localFromAnchor.x
       : Math.abs(localFromAnchor.x) * 2
     nextVisualW = Math.max(MIN_VISUAL_SIZE_PX, rawW)
   }
 
   if (dirY !== 0 && canEditScaleY) {
     const rawH = canAnchorMoveCenter
-      ? dirY * localFromAnchor.y
+      ? dirY * signY * localFromAnchor.y
       : Math.abs(localFromAnchor.y) * 2
     nextVisualH = Math.max(MIN_VISUAL_SIZE_PX, rawH)
   }
@@ -449,12 +672,14 @@ export function computeResizedTransform(
     }
   }
 
-  const centerOffsetFromAnchorLocalX = -anchorUnscaledX * nextSx
-  const centerOffsetFromAnchorLocalY = -anchorUnscaledY * nextSy
-  const rotatedCenterOffset = rotatePoint2D(
+  const centerOffsetFromAnchorLocalX = -anchorUnscaledX * signX * nextSx
+  const centerOffsetFromAnchorLocalY = -anchorUnscaledY * signY * nextSy
+  const rotatedCenterOffset = applyShearedRotationBasis(
     centerOffsetFromAnchorLocalX,
     centerOffsetFromAnchorLocalY,
-    rotationDeg,
+    cosRot,
+    sinRot,
+    tanSkew,
   )
 
   return {

@@ -136,6 +136,7 @@ export function evaluateObjectAtTime(
       y: evaluateNumericTrack(tracks['scale.y'], init.scale.y, time, 'scale.y'),
     },
     rotation: evaluateNumericTrack(tracks.rotation, init.rotation, time, 'rotation'),
+    skewX: evaluateNumericTrack(tracks.skewX, init.skewX ?? 0, time, 'skewX'),
     opacity: evaluateNumericTrack(tracks.opacity, init.opacity, time, 'opacity'),
     fill: evaluateColorTrack(tracks.fill, init.fill, time, 'fill'),
     stroke: evaluateColorTrack(tracks.stroke, init.stroke, time, 'stroke'),

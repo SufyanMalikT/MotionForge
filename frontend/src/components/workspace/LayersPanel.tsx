@@ -91,6 +91,7 @@ export function LayersPanel() {
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault()
         setAddMenuOpen(false)
       }
     }

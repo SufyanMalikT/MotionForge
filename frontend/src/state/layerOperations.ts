@@ -1,19 +1,32 @@
-import { evaluateNumericTrack, evaluateObjectAtTime } from '../engine/animation/evaluateAnimation'
-import { generateUniqueKeyframeId } from '../engine/animation/keyframeOperations'
+import { evaluateSceneAtTime } from '../engine/animation/evaluateAnimation'
+import {
+  findKeyframeAtTime,
+  generateUniqueKeyframeId,
+  getPropertyTrackKeyframes,
+  hasAnimatedKeyframes,
+  setObjectInitialProperty,
+  upsertKeyframe,
+} from '../engine/animation/keyframeOperations'
 import {
   IDENTITY_MATRIX_2D,
   applyMatrixToPoint,
-  createObjectLocalMatrix,
   getObjectWorldMatrix,
+  getParentWorldMatrix,
   invertMatrix2D,
-  multiplyMatrices2D,
   roundToPrecision,
-  type AffineMatrix2D,
 } from '../engine/animation/stageTransform'
 import {
+  combinePreservationOutcomes,
+  getAncestorIdChainFromObjects,
+  reparentAnimationObjectAcrossTimeline,
+  type TransformPreservationOutcome,
+} from '../engine/animation/timelineReparenting'
+import {
+  applyAnimationObjectToWorkspaceLayer,
   buildKeyframeTracksFromAnimatedProperties,
   collectSceneLayerKeyframeIds,
   workspaceLayerToAnimationObject,
+  workspaceSceneToAnimationScene,
 } from '../engine/animation/workspaceAdapter'
 import type {
   AnimatableProperty,
@@ -21,7 +34,7 @@ import type {
   EvaluatedAnimationObject,
   PropertyTrackMap,
 } from '../types/animation'
-import type { LayerItem, LayerTransform, SceneItem } from '../types/workspace'
+import type { LayerItem, SceneItem } from '../types/workspace'
 import {
   findLayerById,
   flattenLayersInOrder,
@@ -171,241 +184,6 @@ function areCanonicalStructuresIdentical(a: LayerItem[], b: LayerItem[]): boolea
   return true
 }
 
-function createMatrixFromLayerTransform(transform: LayerTransform): AffineMatrix2D {
-  const rad = (transform.rotation * Math.PI) / 180
-  const cos = Math.cos(rad)
-  const sin = Math.sin(rad)
-  const sx = transform.scaleX / 100
-  const sy = transform.scaleY / 100
-  return [cos * sx, sin * sx, -sin * sy, cos * sy, transform.x, transform.y]
-}
-
-function decomposeMatrixToTransform(
-  m: AffineMatrix2D,
-  opacity: number,
-): LayerTransform {
-  const [a, b, c, d, tx, ty] = m
-  const det = a * d - b * c
-  const sx = Math.hypot(a, b)
-  let rotationRad = 0
-  let sy = Math.hypot(c, d)
-
-  if (sx > 1e-8) {
-    rotationRad = Math.atan2(b, a)
-    sy = det / sx
-  } else if (sy > 1e-8) {
-    rotationRad = Math.atan2(-c, d)
-  }
-
-  return {
-    x: roundToPrecision(tx, 2),
-    y: roundToPrecision(ty, 2),
-    scaleX: roundToPrecision(sx * 100, 2),
-    scaleY: roundToPrecision(sy * 100, 2),
-    rotation: roundToPrecision((rotationRad * 180) / Math.PI, 2),
-    opacity: Math.max(0, Math.min(100, roundToPrecision(opacity, 2))),
-  }
-}
-
-function isNearIdentityMatrix(m: AffineMatrix2D): boolean {
-  return (
-    Math.abs(m[0] - 1) < 1e-6 &&
-    Math.abs(m[1]) < 1e-6 &&
-    Math.abs(m[2]) < 1e-6 &&
-    Math.abs(m[3] - 1) < 1e-6 &&
-    Math.abs(m[4]) < 1e-6 &&
-    Math.abs(m[5]) < 1e-6
-  )
-}
-
-function isPureTranslationMatrix(m: AffineMatrix2D): boolean {
-  return (
-    Math.abs(m[0] - 1) < 1e-6 &&
-    Math.abs(m[1]) < 1e-6 &&
-    Math.abs(m[2]) < 1e-6 &&
-    Math.abs(m[3] - 1) < 1e-6
-  )
-}
-
-function evaluateSceneObjectsMap(
-  scene: SceneItem,
-  canonicalLayers: LayerItem[],
-  time: number,
-): Map<string, EvaluatedAnimationObject> {
-  const safeTime = Number.isFinite(time) && time >= 0 ? time : 0
-  const map = new Map<string, EvaluatedAnimationObject>()
-  for (const layer of canonicalLayers) {
-    const animObj = workspaceLayerToAnimationObject(layer, scene)
-    map.set(layer.id, evaluateObjectAtTime(animObj, safeTime))
-  }
-  return map
-}
-
-function getEffectiveOpacityFactorForParent(
-  parentId: string | null,
-  evaluatedById: ReadonlyMap<string, EvaluatedAnimationObject>,
-): number {
-  let factor = 1
-  let cursorId = parentId
-  const visited = new Set<string>()
-  while (cursorId && !visited.has(cursorId)) {
-    visited.add(cursorId)
-    const obj = evaluatedById.get(cursorId)
-    if (!obj) {
-      break
-    }
-    const unit = Math.max(0, Math.min(100, obj.properties.opacity)) / 100
-    factor *= unit
-    cursorId = obj.parentId
-  }
-  return factor
-}
-
-function reparentLayerWithMatrices(
-  layer: LayerItem,
-  oldParentWorldMatrix: AffineMatrix2D,
-  newParentWorldMatrix: AffineMatrix2D,
-  opacityRatio: number,
-  sceneFps: number,
-  existingKeyframeIds: Set<string>,
-): LayerItem {
-  const invNewParent = invertMatrix2D(newParentWorldMatrix) ?? IDENTITY_MATRIX_2D
-  const mDelta = multiplyMatrices2D(invNewParent, oldParentWorldMatrix)
-
-  if (isNearIdentityMatrix(mDelta) && Math.abs(opacityRatio - 1) < 1e-6) {
-    return layer
-  }
-
-  const nextTransform = decomposeMatrixToTransform(
-    multiplyMatrices2D(mDelta, createMatrixFromLayerTransform(layer.transform)),
-    layer.transform.opacity * opacityRatio,
-  )
-
-  const sourceAnimProps = layer.animatedProperties
-  if (!sourceAnimProps || Object.keys(sourceAnimProps).length === 0) {
-    return {
-      ...layer,
-      transform: nextTransform,
-    }
-  }
-
-  const nextAnimProps: PropertyTrackMap = { ...sourceAnimProps }
-  const pureTranslation = isPureTranslationMatrix(mDelta)
-  const deltaDecomposed = decomposeMatrixToTransform(mDelta, 100)
-
-  const posXTrack = sourceAnimProps['position.x']
-  const posYTrack = sourceAnimProps['position.y']
-  const hasPosX = Array.isArray(posXTrack) && posXTrack.length > 0
-  const hasPosY = Array.isArray(posYTrack) && posYTrack.length > 0
-
-  if (hasPosX || hasPosY) {
-    if (pureTranslation) {
-      if (hasPosX) {
-        nextAnimProps['position.x'] = posXTrack.map((kf) => ({
-          ...kf,
-          value: roundToPrecision(kf.value + deltaDecomposed.x, 2),
-        }))
-      }
-      if (hasPosY) {
-        nextAnimProps['position.y'] = posYTrack.map((kf) => ({
-          ...kf,
-          value: roundToPrecision(kf.value + deltaDecomposed.y, 2),
-        }))
-      }
-    } else {
-      const timeSet = new Set<number>()
-      for (const kf of posXTrack ?? []) timeSet.add(kf.time)
-      for (const kf of posYTrack ?? []) timeSet.add(kf.time)
-      const sortedTimes = Array.from(timeSet).sort((a, b) => a - b)
-
-      const nextPosX: AnimationKeyframe<number>[] = []
-      const nextPosY: AnimationKeyframe<number>[] = []
-
-      for (const t of sortedTimes) {
-        const px = evaluateNumericTrack(posXTrack, layer.transform.x, t, 'position.x')
-        const py = evaluateNumericTrack(posYTrack, layer.transform.y, t, 'position.y')
-        const mapped = applyMatrixToPoint(mDelta, { x: px, y: py })
-
-        const existingX = posXTrack?.find((kf) => Math.abs(kf.time - t) <= 1e-4)
-        const existingY = posYTrack?.find((kf) => Math.abs(kf.time - t) <= 1e-4)
-
-        const idX =
-          existingX?.id ??
-          generateUniqueKeyframeId(existingKeyframeIds, layer.id, 'position.x')
-        existingKeyframeIds.add(idX)
-        const idY =
-          existingY?.id ??
-          generateUniqueKeyframeId(existingKeyframeIds, layer.id, 'position.y')
-        existingKeyframeIds.add(idY)
-
-        nextPosX.push({
-          id: idX,
-          time: t,
-          value: roundToPrecision(mapped.x, 2),
-          easing: existingX?.easing ?? existingY?.easing ?? 'LINEAR',
-        })
-        nextPosY.push({
-          id: idY,
-          time: t,
-          value: roundToPrecision(mapped.y, 2),
-          easing: existingY?.easing ?? existingX?.easing ?? 'LINEAR',
-        })
-      }
-
-      nextAnimProps['position.x'] = nextPosX
-      nextAnimProps['position.y'] = nextPosY
-    }
-  }
-
-  const rotTrack = sourceAnimProps.rotation
-  if (Array.isArray(rotTrack) && rotTrack.length > 0 && Math.abs(deltaDecomposed.rotation) > 1e-6) {
-    nextAnimProps.rotation = rotTrack.map((kf) => ({
-      ...kf,
-      value: roundToPrecision(kf.value + deltaDecomposed.rotation, 2),
-    }))
-  }
-
-  const scaleXTrack = sourceAnimProps['scale.x']
-  if (
-    Array.isArray(scaleXTrack) &&
-    scaleXTrack.length > 0 &&
-    Math.abs(deltaDecomposed.scaleX - 100) > 1e-4
-  ) {
-    const factor = deltaDecomposed.scaleX / 100
-    nextAnimProps['scale.x'] = scaleXTrack.map((kf) => ({
-      ...kf,
-      value: roundToPrecision(kf.value * factor, 2),
-    }))
-  }
-
-  const scaleYTrack = sourceAnimProps['scale.y']
-  if (
-    Array.isArray(scaleYTrack) &&
-    scaleYTrack.length > 0 &&
-    Math.abs(deltaDecomposed.scaleY - 100) > 1e-4
-  ) {
-    const factor = deltaDecomposed.scaleY / 100
-    nextAnimProps['scale.y'] = scaleYTrack.map((kf) => ({
-      ...kf,
-      value: roundToPrecision(kf.value * factor, 2),
-    }))
-  }
-
-  const opacityTrack = sourceAnimProps.opacity
-  if (Array.isArray(opacityTrack) && opacityTrack.length > 0 && Math.abs(opacityRatio - 1) > 1e-6) {
-    nextAnimProps.opacity = opacityTrack.map((kf) => ({
-      ...kf,
-      value: Math.max(0, Math.min(100, roundToPrecision(kf.value * opacityRatio, 2))),
-    }))
-  }
-
-  return {
-    ...layer,
-    transform: nextTransform,
-    animatedProperties: nextAnimProps,
-    keyframeTracks: buildKeyframeTracksFromAnimatedProperties(layer.id, nextAnimProps, sceneFps),
-  }
-}
 
 export function canReorderLayer(
   layers: LayerItem[],
@@ -447,22 +225,56 @@ export function canReorderLayer(
   return true
 }
 
-export function reorderLayerInScene(
+export interface ReorderLayerWithOutcomeResult {
+  layers: LayerItem[] | null
+  outcome: TransformPreservationOutcome
+}
+
+export function reorderLayerInSceneWithOutcome(
   scene: SceneItem,
   sourceLayerId: string,
   targetLayerId: string,
   position: LayerDropPosition,
-  currentTime = 0,
-): LayerItem[] | null {
+  _currentTime = 0,
+): ReorderLayerWithOutcomeResult {
   if (!canReorderLayer(scene.layers, sourceLayerId, targetLayerId, position)) {
-    return null
+    const sourceLocked = sourceLayerId ? isLayerEffectivelyLocked(scene.layers, sourceLayerId) : false
+    const targetLayer = targetLayerId ? findLayerById(scene.layers, targetLayerId) : null
+    const containerLocked =
+      position === 'inside'
+        ? Boolean(targetLayerId && isLayerEffectivelyLocked(scene.layers, targetLayerId))
+        : Boolean(
+            targetLayer?.parentId && isLayerEffectivelyLocked(scene.layers, targetLayer.parentId),
+          )
+    const isLockedBlock = sourceLocked || containerLocked
+    return {
+      layers: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: isLockedBlock ? 'locked' : 'invalid-target',
+        reason: isLockedBlock
+          ? 'Cannot reorder locked layers or drop into a locked container.'
+          : 'Invalid reorder target.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
   }
 
   const canonical = normalizeLayersToCanonicalFlat(scene.layers)
   const sourceLayer = findLayerById(canonical, sourceLayerId)
   const targetLayer = findLayerById(canonical, targetLayerId)
   if (!sourceLayer || !targetLayer) {
-    return null
+    return {
+      layers: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: 'invalid-target',
+        reason: 'Source or target layer was not found.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
   }
 
   const nextParentId = position === 'inside' ? targetLayerId : targetLayer.parentId
@@ -470,28 +282,42 @@ export function reorderLayerInScene(
   const existingKeyframeIds = collectSceneLayerKeyframeIds(scene)
 
   let transformedSource = sourceLayer
+  let preservationOutcome: TransformPreservationOutcome = {
+    status: 'exact',
+    maxVisualDeviationPx: 0,
+    maxOpacityDeviation: 0,
+  }
+
   if (sourceLayer.parentId !== nextParentId) {
-    const evaluatedById = evaluateSceneObjectsMap(scene, canonical, currentTime)
-    const oldParentEval = sourceLayer.parentId ? evaluatedById.get(sourceLayer.parentId) : undefined
-    const newParentEval = nextParentId ? evaluatedById.get(nextParentId) : undefined
+    const canonicalScene: SceneItem = { ...scene, layers: canonical }
+    const animScene = workspaceSceneToAnimationScene(canonicalScene)
+    const animObjById = new Map(animScene.objects.map((obj) => [obj.id, obj]))
 
-    const oldParentWorld = oldParentEval
-      ? getObjectWorldMatrix(oldParentEval, evaluatedById)
-      : IDENTITY_MATRIX_2D
-    const newParentWorld = newParentEval
-      ? getObjectWorldMatrix(newParentEval, evaluatedById)
-      : IDENTITY_MATRIX_2D
-    const oldOpacityFactor = getEffectiveOpacityFactorForParent(sourceLayer.parentId, evaluatedById)
-    const newOpacityFactor = getEffectiveOpacityFactorForParent(nextParentId, evaluatedById)
-    const opacityRatio = newOpacityFactor > 1e-6 ? oldOpacityFactor / newOpacityFactor : 1
+    const oldParentChain = getAncestorIdChainFromObjects(sourceLayer.parentId, animObjById)
+    const newParentChain = getAncestorIdChainFromObjects(nextParentId, animObjById)
 
-    transformedSource = reparentLayerWithMatrices(
-      sourceLayer,
-      oldParentWorld,
-      newParentWorld,
-      opacityRatio,
-      safeFps,
+    const reparentRes = reparentAnimationObjectAcrossTimeline({
+      oldScene: animScene,
+      objectId: sourceLayerId,
+      oldParentChain,
+      newParentChain,
+      oldObjectById: animObjById,
+      durationFrames: scene.durationFrames,
       existingKeyframeIds,
+    })
+
+    if (reparentRes.outcome.status === 'blocked') {
+      return {
+        layers: null,
+        outcome: reparentRes.outcome,
+      }
+    }
+
+    preservationOutcome = reparentRes.outcome
+    transformedSource = applyAnimationObjectToWorkspaceLayer(
+      sourceLayer,
+      reparentRes.object,
+      safeFps,
     )
   }
 
@@ -518,7 +344,16 @@ export function reorderLayerInScene(
 
   const withoutSource = removeFromTree(roots)
   if (!extractedNode) {
-    return null
+    return {
+      layers: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: 'invalid-target',
+        reason: 'Source layer could not be moved.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
   }
   const nodeToInsert: HierarchyTreeNode = extractedNode
 
@@ -556,7 +391,16 @@ export function reorderLayerInScene(
 
   const nextTree = insertIntoTree(withoutSource)
   if (!inserted) {
-    return null
+    return {
+      layers: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: 'invalid-target',
+        reason: 'Target layer slot could not be resolved.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
   }
 
   const serialized = serializeHierarchyTree(nextTree)
@@ -564,10 +408,38 @@ export function reorderLayerInScene(
     areCanonicalStructuresIdentical(canonical, serialized) &&
     sourceLayer.parentId === nextParentId
   ) {
-    return null
+    return {
+      layers: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: 'no-op',
+        reason: 'Layer is already in that hierarchy position.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
   }
 
-  return serialized
+  return {
+    layers: serialized,
+    outcome: preservationOutcome,
+  }
+}
+
+export function reorderLayerInScene(
+  scene: SceneItem,
+  sourceLayerId: string,
+  targetLayerId: string,
+  position: LayerDropPosition,
+  currentTime = 0,
+): LayerItem[] | null {
+  return reorderLayerInSceneWithOutcome(
+    scene,
+    sourceLayerId,
+    targetLayerId,
+    position,
+    currentTime,
+  ).layers
 }
 
 function generateUniqueGroupId(layers: LayerItem[]): string {
@@ -593,16 +465,31 @@ function generateUniqueGroupName(layers: LayerItem[]): string {
 export interface GroupLayersResult {
   layers: LayerItem[]
   groupLayerId: string
+  outcome?: TransformPreservationOutcome
 }
 
-export function groupLayersInScene(
+export interface GroupLayersWithOutcomeResult {
+  result: GroupLayersResult | null
+  outcome: TransformPreservationOutcome
+}
+
+export function groupLayersInSceneWithOutcome(
   scene: SceneItem,
   requestedLayerIds: readonly string[],
   currentTime = 0,
   customGroupName?: string,
-): GroupLayersResult | null {
+): GroupLayersWithOutcomeResult {
   if (requestedLayerIds.length === 0) {
-    return null
+    return {
+      result: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: 'empty-selection',
+        reason: 'Select one or more unlocked layers to group.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
   }
 
   const canonical = normalizeLayersToCanonicalFlat(scene.layers)
@@ -616,7 +503,16 @@ export function groupLayersInScene(
   }
 
   if (requestedSet.size === 0) {
-    return null
+    return {
+      result: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: 'locked',
+        reason: 'Cannot group locked or backdrop layers.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
   }
 
   // Exclude items whose ancestor is also in requestedSet so subtrees move intact
@@ -630,7 +526,16 @@ export function groupLayersInScene(
 
   const orderedSelected = canonical.filter((layer) => effectiveSelectedSet.has(layer.id))
   if (orderedSelected.length === 0) {
-    return null
+    return {
+      result: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: 'empty-selection',
+        reason: 'No groupable layers in selection.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
   }
 
   const firstParentId = orderedSelected[0].parentId
@@ -639,13 +544,32 @@ export function groupLayersInScene(
       ? firstParentId
       : null
 
-  const evaluatedById = evaluateSceneObjectsMap(scene, canonical, currentTime)
+  const canonicalScene: SceneItem = { ...scene, layers: canonical }
+  const animScene = workspaceSceneToAnimationScene(canonicalScene)
+  const animObjById = new Map(animScene.objects.map((obj) => [obj.id, obj]))
+
+  const safeTime = Number.isFinite(currentTime) && currentTime >= 0 ? currentTime : 0
+  const evaluatedAtTime = evaluateSceneAtTime(animScene, safeTime)
+  const evaluatedById = new Map(evaluatedAtTime.objects.map((obj) => [obj.id, obj]))
+
   const targetParentEval = targetParentId ? evaluatedById.get(targetParentId) : undefined
   const targetParentWorld = targetParentEval
     ? getObjectWorldMatrix(targetParentEval, evaluatedById)
     : IDENTITY_MATRIX_2D
-  const invTargetParent = invertMatrix2D(targetParentWorld) ?? IDENTITY_MATRIX_2D
-  const targetParentOpacity = getEffectiveOpacityFactorForParent(targetParentId, evaluatedById)
+
+  const invTargetParent = invertMatrix2D(targetParentWorld)
+  if (!invTargetParent) {
+    return {
+      result: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: 'singular-parent',
+        reason: 'Blocked: target parent transform is singular (zero scale) at current playhead.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
+  }
 
   let sumX = 0
   let sumY = 0
@@ -708,8 +632,13 @@ export function groupLayersInScene(
     animatedProperties: {},
   }
 
-  const newGroupLocalMatrix: AffineMatrix2D = [1, 0, 0, 1, groupX, groupY]
-  const newGroupWorldMatrix = multiplyMatrices2D(targetParentWorld, newGroupLocalMatrix)
+  const newGroupAnimObj = workspaceLayerToAnimationObject(newGroupLayer, canonicalScene)
+  const newObjById = new Map(animObjById)
+  newObjById.set(newGroupId, newGroupAnimObj)
+
+  const targetParentChain = getAncestorIdChainFromObjects(targetParentId, animObjById)
+  const newGroupChain = [...targetParentChain, newGroupId]
+
   const safeFps = Math.max(1, scene.fps)
   const existingKeyframeIds = collectSceneLayerKeyframeIds(scene)
 
@@ -717,27 +646,40 @@ export function groupLayersInScene(
   const extractedChildNodes = new Map<string, HierarchyTreeNode>()
   const anchorId = orderedSelected[0].id
   let placedInAnchorSlot = false
+  const childOutcomes: TransformPreservationOutcome[] = []
+  let blockedOutcome: TransformPreservationOutcome | null = null
 
   const extractNodes = (nodes: HierarchyTreeNode[]): HierarchyTreeNode[] => {
     const next: HierarchyTreeNode[] = []
     for (const node of nodes) {
+      if (blockedOutcome) {
+        next.push(node)
+        continue
+      }
       if (effectiveSelectedSet.has(node.layer.id)) {
-        const oldParentEval = node.layer.parentId
-          ? evaluatedById.get(node.layer.parentId)
-          : undefined
-        const oldParentWorld = oldParentEval
-          ? getObjectWorldMatrix(oldParentEval, evaluatedById)
-          : IDENTITY_MATRIX_2D
-        const oldOpacity = getEffectiveOpacityFactorForParent(node.layer.parentId, evaluatedById)
-        const opacityRatio = targetParentOpacity > 1e-6 ? oldOpacity / targetParentOpacity : 1
-
-        const transformedLayer = reparentLayerWithMatrices(
-          node.layer,
-          oldParentWorld,
-          newGroupWorldMatrix,
-          opacityRatio,
-          safeFps,
+        const oldParentChain = getAncestorIdChainFromObjects(node.layer.parentId, animObjById)
+        const reparentRes = reparentAnimationObjectAcrossTimeline({
+          oldScene: animScene,
+          objectId: node.layer.id,
+          oldParentChain,
+          newParentChain: newGroupChain,
+          oldObjectById: animObjById,
+          newObjectById: newObjById,
+          durationFrames: scene.durationFrames,
           existingKeyframeIds,
+        })
+
+        if (reparentRes.outcome.status === 'blocked') {
+          blockedOutcome = reparentRes.outcome
+          next.push(node)
+          continue
+        }
+
+        childOutcomes.push(reparentRes.outcome)
+        const transformedLayer = applyAnimationObjectToWorkspaceLayer(
+          node.layer,
+          reparentRes.object,
+          safeFps,
         )
 
         extractedChildNodes.set(node.layer.id, {
@@ -764,6 +706,13 @@ export function groupLayersInScene(
   }
 
   const treeWithoutSelected = extractNodes(roots)
+  if (blockedOutcome) {
+    return {
+      result: null,
+      outcome: blockedOutcome,
+    }
+  }
+
   const groupedChildren = orderedSelected
     .map((item) => extractedChildNodes.get(item.id))
     .filter((node): node is HierarchyTreeNode => Boolean(node))
@@ -807,67 +756,130 @@ export function groupLayersInScene(
     ]
   }
 
+  const combinedOutcome = combinePreservationOutcomes(childOutcomes)
   return {
-    layers: serializeHierarchyTree(finalTree),
-    groupLayerId: newGroupId,
+    result: {
+      layers: serializeHierarchyTree(finalTree),
+      groupLayerId: newGroupId,
+      outcome: combinedOutcome,
+    },
+    outcome: combinedOutcome,
   }
+}
+
+export function groupLayersInScene(
+  scene: SceneItem,
+  requestedLayerIds: readonly string[],
+  currentTime = 0,
+  customGroupName?: string,
+): GroupLayersResult | null {
+  return groupLayersInSceneWithOutcome(scene, requestedLayerIds, currentTime, customGroupName)
+    .result
 }
 
 export interface UngroupLayerResult {
   layers: LayerItem[]
   promotedLayerIds: string[]
+  outcome?: TransformPreservationOutcome
 }
 
-export function ungroupLayerInScene(
+export interface UngroupLayerWithOutcomeResult {
+  result: UngroupLayerResult | null
+  outcome: TransformPreservationOutcome
+}
+
+export function ungroupLayerInSceneWithOutcome(
   scene: SceneItem,
   groupLayerId: string,
-  currentTime = 0,
-): UngroupLayerResult | null {
+  _currentTime = 0,
+): UngroupLayerWithOutcomeResult {
   const canonical = normalizeLayersToCanonicalFlat(scene.layers)
   const groupLayer = findLayerById(canonical, groupLayerId)
-  if (!groupLayer || !isGroupLayer(groupLayer) || isLayerEffectivelyLocked(canonical, groupLayerId)) {
-    return null
+  if (!groupLayer || !isGroupLayer(groupLayer)) {
+    return {
+      result: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: 'invalid-target',
+        reason: 'Target layer is not a group.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
+  }
+  if (isLayerEffectivelyLocked(canonical, groupLayerId)) {
+    return {
+      result: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: 'locked',
+        reason: 'Locked groups cannot be ungrouped.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
+  }
+
+  const directChildren = getDirectChildren(canonical, groupLayerId)
+  if (directChildren.some((child) => child.locked)) {
+    return {
+      result: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: 'locked-child',
+        reason: 'Cannot ungroup because a child layer inside the group is locked.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
   }
 
   const safeFps = Math.max(1, scene.fps)
   const existingKeyframeIds = collectSceneLayerKeyframeIds(scene)
-  const evaluatedById = evaluateSceneObjectsMap(scene, canonical, currentTime)
-
-  const groupEval = evaluatedById.get(groupLayerId)
-  const groupWorld = groupEval
-    ? getObjectWorldMatrix(groupEval, evaluatedById)
-    : createObjectLocalMatrix(
-        workspaceLayerToAnimationObject(groupLayer, scene) as unknown as EvaluatedAnimationObject,
-      )
+  const canonicalScene: SceneItem = { ...scene, layers: canonical }
+  const animScene = workspaceSceneToAnimationScene(canonicalScene)
+  const animObjById = new Map(animScene.objects.map((obj) => [obj.id, obj]))
 
   const targetParentId = groupLayer.parentId
-  const targetParentEval = targetParentId ? evaluatedById.get(targetParentId) : undefined
-  const targetParentWorld = targetParentEval
-    ? getObjectWorldMatrix(targetParentEval, evaluatedById)
-    : IDENTITY_MATRIX_2D
-
-  const groupOpacityFactor = getEffectiveOpacityFactorForParent(groupLayerId, evaluatedById)
-  const targetParentOpacity = getEffectiveOpacityFactorForParent(targetParentId, evaluatedById)
-  const opacityRatio =
-    targetParentOpacity > 1e-6 ? groupOpacityFactor / targetParentOpacity : groupOpacityFactor
+  const oldParentChain = getAncestorIdChainFromObjects(groupLayerId, animObjById)
+  const newParentChain = getAncestorIdChainFromObjects(targetParentId, animObjById)
 
   const roots = buildHierarchyTree(canonical)
   const promotedIds: string[] = []
+  const childOutcomes: TransformPreservationOutcome[] = []
   let foundGroup = false
+  let blockedOutcome: TransformPreservationOutcome | null = null
 
   const replaceGroupNode = (nodes: HierarchyTreeNode[]): HierarchyTreeNode[] => {
     const next: HierarchyTreeNode[] = []
     for (const node of nodes) {
+      if (blockedOutcome) {
+        next.push(node)
+        continue
+      }
       if (node.layer.id === groupLayerId) {
         foundGroup = true
         for (const childNode of node.children) {
-          const transformedChild = reparentLayerWithMatrices(
-            childNode.layer,
-            groupWorld,
-            targetParentWorld,
-            opacityRatio,
-            safeFps,
+          const reparentRes = reparentAnimationObjectAcrossTimeline({
+            oldScene: animScene,
+            objectId: childNode.layer.id,
+            oldParentChain,
+            newParentChain,
+            oldObjectById: animObjById,
+            durationFrames: scene.durationFrames,
             existingKeyframeIds,
+          })
+
+          if (reparentRes.outcome.status === 'blocked') {
+            blockedOutcome = reparentRes.outcome
+            return next
+          }
+
+          childOutcomes.push(reparentRes.outcome)
+          const transformedChild = applyAnimationObjectToWorkspaceLayer(
+            childNode.layer,
+            reparentRes.object,
+            safeFps,
           )
           const visiblePreserved = groupLayer.visible ? transformedChild.visible : false
           promotedIds.push(transformedChild.id)
@@ -891,14 +903,42 @@ export function ungroupLayerInScene(
   }
 
   const nextTree = replaceGroupNode(roots)
+  if (blockedOutcome) {
+    return {
+      result: null,
+      outcome: blockedOutcome,
+    }
+  }
   if (!foundGroup) {
-    return null
+    return {
+      result: null,
+      outcome: {
+        status: 'blocked',
+        blockCode: 'invalid-target',
+        reason: 'Target group was not found in the scene.',
+        maxVisualDeviationPx: 0,
+        maxOpacityDeviation: 0,
+      },
+    }
   }
 
+  const combinedOutcome = combinePreservationOutcomes(childOutcomes)
   return {
-    layers: serializeHierarchyTree(nextTree),
-    promotedLayerIds: promotedIds,
+    result: {
+      layers: serializeHierarchyTree(nextTree),
+      promotedLayerIds: promotedIds,
+      outcome: combinedOutcome,
+    },
+    outcome: combinedOutcome,
   }
+}
+
+export function ungroupLayerInScene(
+  scene: SceneItem,
+  groupLayerId: string,
+  currentTime = 0,
+): UngroupLayerResult | null {
+  return ungroupLayerInSceneWithOutcome(scene, groupLayerId, currentTime).result
 }
 
 function generateUniqueDuplicateLayerId(
@@ -985,6 +1025,133 @@ function collectFlatSubtreeIds(layers: LayerItem[], rootId: string): Set<string>
     }
   }
   return subtreeIds
+}
+
+export function hasMovableUnlockedLayer(
+  layers: LayerItem[],
+  requestedLayerIds: readonly string[],
+): boolean {
+  for (const id of requestedLayerIds) {
+    const layer = findLayerById(layers, id)
+    if (layer && layer.kind !== 'backdrop' && !isLayerEffectivelyLocked(layers, id)) {
+      return true
+    }
+  }
+  return false
+}
+
+export function nudgeLayersInScene(
+  scene: SceneItem,
+  requestedLayerIds: readonly string[],
+  dx: number,
+  dy: number,
+  currentTime = 0,
+): LayerItem[] {
+  if ((dx === 0 && dy === 0) || requestedLayerIds.length === 0) {
+    return scene.layers
+  }
+
+  const validTargetSet = new Set<string>()
+  for (const id of requestedLayerIds) {
+    const layer = findLayerById(scene.layers, id)
+    if (!layer || layer.kind === 'backdrop' || isLayerEffectivelyLocked(scene.layers, id)) {
+      continue
+    }
+    validTargetSet.add(id)
+  }
+
+  if (validTargetSet.size === 0) {
+    return scene.layers
+  }
+
+  // Exclude descendants whose ancestor is also nudged so group+child selections never double-move
+  const effectiveTargetIds = new Set<string>(validTargetSet)
+  for (const id of validTargetSet) {
+    for (const descId of collectAllDescendantIds(scene.layers, id)) {
+      effectiveTargetIds.delete(descId)
+    }
+  }
+
+  const safeFps = Math.max(1, scene.fps)
+  const sceneDuration = scene.durationFrames / safeFps
+  const safeTime = Number.isFinite(currentTime) && currentTime >= 0 ? currentTime : 0
+  const evaluatedScene = evaluateSceneAtTime(workspaceSceneToAnimationScene(scene), safeTime)
+  const evaluatedById = new Map<string, EvaluatedAnimationObject>()
+  for (const obj of evaluatedScene.objects) {
+    evaluatedById.set(obj.id, obj)
+  }
+
+  let nextLayers = scene.layers
+  let anyChanged = false
+
+  for (const id of effectiveTargetIds) {
+    const layer = findLayerById(nextLayers, id)
+    if (!layer) {
+      continue
+    }
+
+    const evaluatedObj = evaluatedById.get(id)
+    const parentWorld = evaluatedObj
+      ? getParentWorldMatrix(evaluatedObj, evaluatedById)
+      : IDENTITY_MATRIX_2D
+    const invParent = invertMatrix2D(parentWorld)
+    if (!invParent) {
+      continue
+    }
+    const localDx = invParent[0] * dx + invParent[2] * dy
+    const localDy = invParent[1] * dx + invParent[3] * dy
+
+    let nextAnimObj = workspaceLayerToAnimationObject(layer, scene)
+    let layerModified = false
+
+    const applyAxisDelta = (property: 'position.x' | 'position.y', delta: number) => {
+      if (Math.abs(delta) <= 1e-6) {
+        return
+      }
+      if (hasAnimatedKeyframes(nextAnimObj, property)) {
+        const track = getPropertyTrackKeyframes(nextAnimObj, property)
+        const existingAtPlayhead = findKeyframeAtTime(track, safeTime)
+        if (!existingAtPlayhead || typeof existingAtPlayhead.value !== 'number') {
+          return
+        }
+        const nextVal = roundToPrecision(existingAtPlayhead.value + delta, 2)
+        const upsertResult = upsertKeyframe({
+          object: nextAnimObj,
+          property,
+          time: existingAtPlayhead.time,
+          value: nextVal,
+          sceneDuration,
+        })
+        if (upsertResult.ok) {
+          nextAnimObj = upsertResult.value.object
+          layerModified = true
+        }
+      } else {
+        const baseVal =
+          property === 'position.x'
+            ? nextAnimObj.initialProperties.position.x
+            : nextAnimObj.initialProperties.position.y
+        const nextVal = roundToPrecision(baseVal + delta, 2)
+        const initResult = setObjectInitialProperty(nextAnimObj, property, nextVal)
+        if (initResult.ok) {
+          nextAnimObj = initResult.value
+          layerModified = true
+        }
+      }
+    }
+
+    applyAxisDelta('position.x', localDx)
+    applyAxisDelta('position.y', localDy)
+
+    if (layerModified) {
+      anyChanged = true
+      nextLayers = updateLayerById(nextLayers, id, (existing) =>
+        applyAnimationObjectToWorkspaceLayer(existing, nextAnimObj, safeFps),
+      )
+    }
+  }
+
+  return anyChanged ? nextLayers : scene.layers
 }
 
 export function renameLayerInTree(

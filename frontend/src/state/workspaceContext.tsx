@@ -14,7 +14,7 @@ import { PlaybackController } from '../engine/playback/playbackController'
 import { getDesktopRuntimeInfo, type RuntimeEnvironmentInfo } from '../services/desktopBridge'
 import type { LayerItem, SceneItem, WorkspaceState } from '../types/workspace'
 import { initialWorkspaceState } from './initialWorkspaceState'
-import { isGroupLayer } from './layerOperations'
+import { hasMovableUnlockedLayer, isGroupLayer } from './layerOperations'
 import { findLayerById, isLayerEffectivelyLocked } from './layerTree'
 import {
   canRedoHistory,
@@ -73,11 +73,35 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   return false
 }
 
-export function WorkspaceProvider({ children }: { children: ReactNode }) {
+function isArrowKeyConsumedByTarget(target: EventTarget | null): boolean {
+  if (isEditableKeyboardTarget(target)) {
+    return true
+  }
+  if (!(target instanceof HTMLElement)) {
+    return false
+  }
+  if (target.closest('[role="slider"]')) {
+    return true
+  }
+  const tagName = target.tagName.toLowerCase()
+  if (tagName === 'input') {
+    const inputType = (target as HTMLInputElement).type.toLowerCase()
+    return inputType === 'range' || inputType === 'radio' || inputType === 'checkbox'
+  }
+  return false
+}
+
+export function WorkspaceProvider({
+  children,
+  initialState = initialWorkspaceState,
+}: {
+  children: ReactNode
+  initialState?: WorkspaceState
+}) {
   const [historyState, historyDispatch] = useReducer(
     workspaceHistoryReducer,
-    undefined,
-    () => createInitialHistoryState(initialWorkspaceState),
+    initialState,
+    createInitialHistoryState,
   )
   const state = historyState.present
   const canUndo = canUndoHistory(historyState)
@@ -85,27 +109,59 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const undoCount = historyState.past.length
   const redoCount = historyState.future.length
 
-  const dispatch = useCallback<Dispatch<WorkspaceAction>>((action) => {
-    historyDispatch({ type: 'WORKSPACE_ACTION', action })
+  const activeNudgeTxRef = useRef<string | null>(null)
+  const nudgeSeqRef = useRef(0)
+  const heldArrowKeysRef = useRef<Set<string>>(new Set())
+
+  const flushActiveNudgeTransaction = useCallback(() => {
+    heldArrowKeysRef.current.clear()
+    const txKey = activeNudgeTxRef.current
+    if (txKey) {
+      activeNudgeTxRef.current = null
+      historyDispatch({ type: 'COMMIT_HISTORY_TRANSACTION', key: txKey })
+    }
   }, [])
 
+  const dispatch = useCallback<Dispatch<WorkspaceAction>>((action) => {
+    if (action.type !== 'NUDGE_LAYERS' && activeNudgeTxRef.current) {
+      flushActiveNudgeTransaction()
+    }
+    historyDispatch({ type: 'WORKSPACE_ACTION', action })
+  }, [flushActiveNudgeTransaction])
+
   const undo = useCallback(() => {
+    heldArrowKeysRef.current.clear()
+    activeNudgeTxRef.current = null
     historyDispatch({ type: 'UNDO' })
   }, [])
 
   const redo = useCallback(() => {
+    heldArrowKeysRef.current.clear()
+    activeNudgeTxRef.current = null
     historyDispatch({ type: 'REDO' })
   }, [])
 
   const beginHistoryTransaction = useCallback((key: string) => {
+    if (activeNudgeTxRef.current && activeNudgeTxRef.current !== key) {
+      heldArrowKeysRef.current.clear()
+      activeNudgeTxRef.current = null
+    }
     historyDispatch({ type: 'BEGIN_HISTORY_TRANSACTION', key })
   }, [])
 
   const commitHistoryTransaction = useCallback((key?: string) => {
+    if (activeNudgeTxRef.current && (key === undefined || activeNudgeTxRef.current === key)) {
+      heldArrowKeysRef.current.clear()
+      activeNudgeTxRef.current = null
+    }
     historyDispatch({ type: 'COMMIT_HISTORY_TRANSACTION', key })
   }, [])
 
   const cancelHistoryTransaction = useCallback((key?: string) => {
+    if (activeNudgeTxRef.current && (key === undefined || activeNudgeTxRef.current === key)) {
+      heldArrowKeysRef.current.clear()
+      activeNudgeTxRef.current = null
+    }
     historyDispatch({ type: 'CANCEL_HISTORY_TRANSACTION', key })
   }, [])
 
@@ -139,11 +195,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const selectionRef = useRef({
     selectedLayerId: state.selectedLayerId,
     selectedLayerIds,
+    selectedKeyframe: state.selectedKeyframe,
+    activeMenu: state.activeMenu,
     layers: activeScene.layers,
   })
   selectionRef.current = {
     selectedLayerId: state.selectedLayerId,
     selectedLayerIds,
+    selectedKeyframe: state.selectedKeyframe,
+    activeMenu: state.activeMenu,
     layers: activeScene.layers,
   }
 
@@ -233,6 +293,67 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         return
       }
 
+      if (event.key === 'Escape' && !event.shiftKey) {
+        const {
+          activeMenu,
+          selectedLayerId,
+          selectedLayerIds: ids,
+          selectedKeyframe,
+        } = selectionRef.current
+        const hasOpenMenu =
+          activeMenu !== null || Boolean(document.querySelector('[role="menu"]'))
+        if (hasOpenMenu) {
+          return
+        }
+        if (selectedLayerId !== null || ids.length > 0 || selectedKeyframe !== null) {
+          event.preventDefault()
+          dispatch({ type: 'SELECT_LAYER', layerId: null })
+        }
+        return
+      }
+
+      if (
+        event.key === 'ArrowLeft' ||
+        event.key === 'ArrowRight' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'ArrowDown'
+      ) {
+        if (isArrowKeyConsumedByTarget(event.target)) {
+          return
+        }
+        const { selectedLayerId, selectedLayerIds: ids, layers } = selectionRef.current
+        const targetIds = ids.length > 0 ? ids : selectedLayerId ? [selectedLayerId] : []
+        if (!hasMovableUnlockedLayer(layers, targetIds)) {
+          return
+        }
+
+        event.preventDefault()
+        const step = event.shiftKey ? 10 : 1
+        const dx =
+          event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0
+        const dy =
+          event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0
+
+        heldArrowKeysRef.current.add(event.key)
+        if (!activeNudgeTxRef.current) {
+          nudgeSeqRef.current += 1
+          const txKey = `nudge-${nudgeSeqRef.current}`
+          activeNudgeTxRef.current = txKey
+          historyDispatch({ type: 'BEGIN_HISTORY_TRANSACTION', key: txKey })
+        }
+
+        historyDispatch({
+          type: 'WORKSPACE_ACTION',
+          action: {
+            type: 'NUDGE_LAYERS',
+            layerIds: targetIds,
+            dx,
+            dy,
+          },
+        })
+        return
+      }
+
       if (!event.shiftKey && (event.key === 'Delete' || event.key === 'Backspace')) {
         if (event.key === 'Backspace') {
           event.preventDefault()
@@ -245,11 +366,35 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
     }
 
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (
+        event.key === 'ArrowLeft' ||
+        event.key === 'ArrowRight' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'ArrowDown'
+      ) {
+        heldArrowKeysRef.current.delete(event.key)
+        if (heldArrowKeysRef.current.size === 0 && activeNudgeTxRef.current) {
+          flushActiveNudgeTransaction()
+        }
+      }
+    }
+
+    const handleWindowBlur = () => {
+      if (activeNudgeTxRef.current) {
+        flushActiveNudgeTransaction()
+      }
+    }
+
     window.addEventListener('keydown', handleKeyDown)
+    window.addEventListener('keyup', handleKeyUp)
+    window.addEventListener('blur', handleWindowBlur)
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('keyup', handleKeyUp)
+      window.removeEventListener('blur', handleWindowBlur)
     }
-  }, [undo, redo, dispatch])
+  }, [undo, redo, dispatch, flushActiveNudgeTransaction])
 
   useEffect(() => {
     const controller = new PlaybackController({

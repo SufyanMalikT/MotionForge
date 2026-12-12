@@ -60,7 +60,7 @@ function getLayerAnimatedEntries(
 }
 
 export function TimelinePanel() {
-  const { state, dispatch, activeScene } = useWorkspace()
+  const { state, dispatch, activeScene, selectedLayerIds } = useWorkspace()
   const rulerRef = useRef<HTMLDivElement>(null)
   const isScrubbingRef = useRef(false)
 
@@ -344,13 +344,26 @@ export function TimelinePanel() {
             {rows.map((row) => {
               if (row.kind === 'layer') {
                 const { layer, hasTracks } = row
-                const isSelected = state.selectedLayerId === layer.id
+                const isSelected =
+                  selectedLayerIds.includes(layer.id) || state.selectedLayerId === layer.id
                 return (
                   <div
                     key={`hdr-${layer.id}`}
                     className={`timeline-header-row ${isSelected ? 'is-selected' : ''}`}
+                    data-layer-id={layer.id}
+                    aria-selected={isSelected}
                     style={{ paddingLeft: `${8 + row.depth * 14}px` }}
-                    onClick={() => dispatch({ type: 'SELECT_LAYER', layerId: layer.id })}
+                    onClick={(event) =>
+                      dispatch({
+                        type: 'SELECT_LAYER',
+                        layerId: layer.id,
+                        mode: event.shiftKey
+                          ? 'range'
+                          : event.ctrlKey || event.metaKey
+                            ? 'toggle'
+                            : 'replace',
+                      })
+                    }
                   >
                     <span className="track-disclosure-slot">
                       {hasTracks ? (
@@ -431,8 +444,12 @@ export function TimelinePanel() {
                 onPointerCancel={handleRulerPointerUp}
                 onKeyDown={(event) => {
                   if (event.key === 'ArrowLeft') {
+                    event.preventDefault()
+                    event.stopPropagation()
                     dispatch({ type: 'STEP_FRAME', delta: -1 })
                   } else if (event.key === 'ArrowRight') {
+                    event.preventDefault()
+                    event.stopPropagation()
                     dispatch({ type: 'STEP_FRAME', delta: 1 })
                   }
                 }}
@@ -462,7 +479,8 @@ export function TimelinePanel() {
                     const { layer } = row
                     const barLeft = layer.startFrame * pixelsPerFrame
                     const barWidth = Math.max(12, (layer.endFrame - layer.startFrame) * pixelsPerFrame)
-                    const isSelected = state.selectedLayerId === layer.id
+                    const isSelected =
+                      selectedLayerIds.includes(layer.id) || state.selectedLayerId === layer.id
                     const effectivelyVisible = isLayerEffectivelyVisible(
                       activeScene.layers,
                       layer.id,
@@ -471,7 +489,18 @@ export function TimelinePanel() {
                       <div
                         key={`lane-${layer.id}`}
                         className={`timeline-lane-row ${isSelected ? 'is-selected' : ''}`}
-                        onClick={() => dispatch({ type: 'SELECT_LAYER', layerId: layer.id })}
+                        data-layer-id={layer.id}
+                        onClick={(event) =>
+                          dispatch({
+                            type: 'SELECT_LAYER',
+                            layerId: layer.id,
+                            mode: event.shiftKey
+                              ? 'range'
+                              : event.ctrlKey || event.metaKey
+                                ? 'toggle'
+                                : 'replace',
+                          })
+                        }
                       >
                         <div
                           className={`timeline-duration-bar ${!effectivelyVisible ? 'is-dimmed' : ''}`}

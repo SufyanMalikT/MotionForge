@@ -18,6 +18,7 @@ import {
 } from '../../types/animation'
 import { isEasingType } from './easing'
 import { isSupportedHexColor, normalizeHexColor } from './interpolation'
+import { MAX_SKEW_X_DEG } from './stageTransform'
 
 /**
  * Tolerance in seconds for matching timestamps while accounting for IEEE-754 noise.
@@ -137,6 +138,12 @@ export function validatePropertyValue(
     }
   }
 
+  if (property === 'skewX' && (value < -MAX_SKEW_X_DEG || value > MAX_SKEW_X_DEG)) {
+    return {
+      ok: false,
+      error: `Skew X must be between -${MAX_SKEW_X_DEG} and ${MAX_SKEW_X_DEG} degrees.`,
+    }
+  }
   if (property === 'opacity' && (value < 0 || value > 100)) {
     return { ok: false, error: 'Opacity must be between 0 and 100.' }
   }
@@ -243,6 +250,8 @@ export function getInitialPropertyValue(
       return init.scale.y
     case 'rotation':
       return init.rotation
+    case 'skewX':
+      return init.skewX ?? 0
     case 'opacity':
       return init.opacity
     case 'strokeWidth':
@@ -274,6 +283,8 @@ export function getEvaluatedPropertyValue(
       return props.scale.y
     case 'rotation':
       return props.rotation
+    case 'skewX':
+      return props.skewX ?? 0
     case 'opacity':
       return props.opacity
     case 'strokeWidth':
@@ -318,6 +329,9 @@ export function setObjectInitialProperty(
       break
     case 'rotation':
       nextInit = { ...init, rotation: value as number }
+      break
+    case 'skewX':
+      nextInit = { ...init, skewX: value as number }
       break
     case 'opacity':
       nextInit = { ...init, opacity: value as number }

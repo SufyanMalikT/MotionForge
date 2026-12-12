@@ -16,6 +16,7 @@ export const ANIMATABLE_PROPERTY_LABELS: Record<string, string> = {
   'scale.x': 'Scale X',
   'scale.y': 'Scale Y',
   rotation: 'Rotation',
+  skewX: 'Skew X',
   opacity: 'Opacity',
   fill: 'Fill',
   stroke: 'Stroke',
@@ -158,6 +159,7 @@ export function animationObjectToWorkspaceLayer(
       scaleX: init.scale.x,
       scaleY: init.scale.y,
       rotation: init.rotation,
+      ...(init.skewX !== undefined ? { skewX: init.skewX } : {}),
       opacity: init.opacity,
     },
     appearance: {
@@ -230,6 +232,7 @@ export function workspaceLayerToAnimationObject(
         y: layer.transform.scaleY,
       },
       rotation: layer.transform.rotation,
+      ...(layer.transform.skewX !== undefined ? { skewX: layer.transform.skewX } : {}),
       opacity: Math.max(0, Math.min(100, layer.transform.opacity)),
       fill: toSafeHexColor(layer.appearance.fillColor, '#00000000'),
       stroke: toSafeHexColor(layer.appearance.strokeColor, '#000000'),
@@ -282,6 +285,7 @@ export function applyAnimationObjectToWorkspaceLayer(
       scaleX: init.scale.x,
       scaleY: init.scale.y,
       rotation: init.rotation,
+      ...(init.skewX !== undefined ? { skewX: init.skewX } : {}),
       opacity: init.opacity,
     },
     appearance: {

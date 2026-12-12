@@ -11,6 +11,7 @@ import {
 } from '../../types/animation'
 import { isEasingType } from './easing'
 import { isSupportedHexColor } from './interpolation'
+import { MAX_SKEW_X_DEG } from './stageTransform'
 
 export interface AnimationValidationError {
   path: string
@@ -144,6 +145,17 @@ function validateKeyframeTrack(
           `Numeric property "${property}" requires a finite number value.`,
         )
       } else {
+        if (
+          property === 'skewX' &&
+          (candidate.value < -MAX_SKEW_X_DEG || candidate.value > MAX_SKEW_X_DEG)
+        ) {
+          pushError(
+            errors,
+            `${kfPath}.value`,
+            'SKEW_OUT_OF_RANGE',
+            `skewX keyframe value must be between -${MAX_SKEW_X_DEG} and ${MAX_SKEW_X_DEG} degrees.`,
+          )
+        }
         if (property === 'opacity' && (candidate.value < 0 || candidate.value > 100)) {
           pushError(
             errors,
@@ -233,6 +245,19 @@ function validateObject(
     }
     if (!isFiniteNumber(init.rotation)) {
       pushError(errors, `${initPath}.rotation`, 'INVALID_ROTATION', 'Initial rotation must be finite.')
+    }
+    if (
+      init.skewX !== undefined &&
+      (!isFiniteNumber(init.skewX) ||
+        init.skewX < -MAX_SKEW_X_DEG ||
+        init.skewX > MAX_SKEW_X_DEG)
+    ) {
+      pushError(
+        errors,
+        `${initPath}.skewX`,
+        'INVALID_SKEW',
+        `Initial skewX must be finite and between -${MAX_SKEW_X_DEG} and ${MAX_SKEW_X_DEG} degrees.`,
+      )
     }
     if (!isFiniteNumber(init.opacity) || init.opacity < 0 || init.opacity > 100) {
       pushError(errors, `${initPath}.opacity`, 'INVALID_OPACITY', 'Initial opacity must be between 0 and 100.')

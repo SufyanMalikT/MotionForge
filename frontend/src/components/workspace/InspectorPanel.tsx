@@ -53,6 +53,7 @@ export function InspectorPanel() {
     dispatch,
     activeScene,
     selectedLayer,
+    selectedLayerIds,
     beginHistoryTransaction,
     commitHistoryTransaction,
   } = useWorkspace()
@@ -163,6 +164,22 @@ export function InspectorPanel() {
       locked: isLayerEffectivelyLocked(activeScene.layers, kfLayer.id),
     }
   }, [state.selectedKeyframe, activeScene])
+
+  const multiSelectionSummary = useMemo(() => {
+    if (selectedLayerIds.length <= 1) {
+      return null
+    }
+    let lockedCount = 0
+    for (const id of selectedLayerIds) {
+      if (isLayerEffectivelyLocked(activeScene.layers, id)) {
+        lockedCount += 1
+      }
+    }
+    return {
+      total: selectedLayerIds.length,
+      lockedCount,
+    }
+  }, [selectedLayerIds, activeScene.layers])
 
   if (state.rightPanelCollapsed) {
     return (
@@ -392,6 +409,20 @@ export function InspectorPanel() {
               {effectivelyLocked ? ' · Locked' : ''}
             </span>
           </div>
+
+          {multiSelectionSummary && (
+            <div className="inspector-multi-select-banner" role="status">
+              <span className="tabular-nums">
+                {multiSelectionSummary.total} layers selected
+                {multiSelectionSummary.lockedCount > 0
+                  ? ` · ${multiSelectionSummary.lockedCount} locked`
+                  : ''}
+              </span>
+              <span className="inspector-multi-select-hint">
+                Arrow keys nudge unlocked
+              </span>
+            </div>
+          )}
 
           {effectivelyLocked && (
             <div className="locked-notice" role="status">

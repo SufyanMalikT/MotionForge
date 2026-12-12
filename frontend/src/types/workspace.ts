@@ -21,6 +21,7 @@ export interface LayerTransform {
   scaleX: number
   scaleY: number
   rotation: number
+  skewX?: number
   opacity: number
 }
 
@@ -86,6 +87,15 @@ export interface SceneItem {
   layers: LayerItem[]
 }
 
+export interface WorkspaceTransformNotice {
+  id: number
+  operation: 'reorder' | 'group' | 'ungroup'
+  status: 'sampled' | 'blocked'
+  reason: string
+  maxVisualDeviationPx?: number
+  maxOpacityDeviation?: number
+}
+
 export interface WorkspaceState {
   scenes: SceneItem[]
   activeSceneId: string
@@ -106,4 +116,5 @@ export interface WorkspaceState {
   timelineCollapsed: boolean
   isNarrowViewport: boolean
   activeMenu: TopMenuId | null
+  transformNotice?: WorkspaceTransformNotice | null
 }

@@ -6,6 +6,7 @@ import type {
 } from 'react'
 import {
   ROTATION_HANDLE_OFFSET_PX,
+  SKEW_ZERO_EPSILON_DEG,
   applyMatrixToPoint,
   computeObjectLocalBounds,
   getObjectWorldMatrix,
@@ -34,6 +35,7 @@ export interface AnimationSvgRendererProps {
   height: number
   background?: string
   selectedObjectId?: string | null
+  selectedObjectIds?: readonly string[]
   nonSelectableObjectIds?: ReadonlySet<string>
   effectiveScale?: number
   showGrid?: boolean
@@ -83,9 +85,12 @@ const HANDLE_CURSOR_MAP: Record<StageTransformHandle, string> = {
 }
 
 function getObjectTransformAttr(obj: EvaluatedAnimationObject): string {
-  const { position, scale, rotation } = obj.properties
+  const { position, scale, rotation, skewX = 0 } = obj.properties
   const sx = scale.x / 100
   const sy = scale.y / 100
+  if (Math.abs(skewX) > SKEW_ZERO_EPSILON_DEG) {
+    return `translate(${position.x} ${position.y}) rotate(${rotation}) skewX(${skewX}) scale(${sx} ${sy})`
+  }
   return `translate(${position.x} ${position.y}) rotate(${rotation}) scale(${sx} ${sy})`
 }
 
@@ -168,6 +173,7 @@ export function AnimationSvgRenderer({
   height,
   background = '#0f131b',
   selectedObjectId = null,
+  selectedObjectIds = [],
   nonSelectableObjectIds,
   effectiveScale = 1,
   showGrid = false,
@@ -602,6 +608,118 @@ export function AnimationSvgRenderer({
     )
   }
 
+  const renderMultiSelectionOverlays = (): ReactNode => {
+    const secondaryIds = selectedObjectIds.filter(
+      (id) => id !== selectedObjectId && !nonSelectableObjectIds?.has(id),
+    )
+    if (secondaryIds.length === 0) {
+      return null
+    }
+
+    const strokeWidth = 1.5 / safeEffectiveScale
+    const dashPattern = `${4 / safeEffectiveScale} ${4 / safeEffectiveScale}`
+    const cornerSize = 5 / safeEffectiveScale
+    const renderedOutlines: ReactNode[] = []
+
+    for (const id of secondaryIds) {
+      const obj = byId.get(id)
+      if (!obj) {
+        continue
+      }
+      const { effectivelyVisible, effectivelyLocked } = getAccumulatedState(obj, byId)
+      if (!effectivelyVisible) {
+        continue
+      }
+
+      const worldMatrix = getObjectWorldMatrix(obj, byId)
+      const strokeColor = effectivelyLocked ? '#8b95a7' : '#8dafff'
+
+      if (obj.type === 'LINE') {
+        const geom = obj.properties.geometry
+        const p1 = applyMatrixToPoint(worldMatrix, {
+          x: geom?.x1 ?? -80,
+          y: geom?.y1 ?? 0,
+        })
+        const p2 = applyMatrixToPoint(worldMatrix, {
+          x: geom?.x2 ?? 80,
+          y: geom?.y2 ?? 0,
+        })
+
+        renderedOutlines.push(
+          <g
+            key={id}
+            data-role="multi-selection-outline"
+            data-selection-target-id={id}
+            data-locked={effectivelyLocked ? 'true' : undefined}
+            pointerEvents="none"
+          >
+            <line
+              x1={p1.x}
+              y1={p1.y}
+              x2={p2.x}
+              y2={p2.y}
+              stroke={strokeColor}
+              strokeWidth={strokeWidth}
+              strokeDasharray={dashPattern}
+              opacity={0.9}
+            />
+            <circle cx={p1.x} cy={p1.y} r={cornerSize * 0.6} fill={strokeColor} opacity={0.9} />
+            <circle cx={p2.x} cy={p2.y} r={cornerSize * 0.6} fill={strokeColor} opacity={0.9} />
+          </g>,
+        )
+        continue
+      }
+
+      const box = computeObjectLocalBounds(obj, childrenByParent)
+      const corners = [
+        applyMatrixToPoint(worldMatrix, { x: box.x, y: box.y }),
+        applyMatrixToPoint(worldMatrix, { x: box.x + box.width, y: box.y }),
+        applyMatrixToPoint(worldMatrix, { x: box.x + box.width, y: box.y + box.height }),
+        applyMatrixToPoint(worldMatrix, { x: box.x, y: box.y + box.height }),
+      ]
+
+      renderedOutlines.push(
+        <g
+          key={id}
+          data-role="multi-selection-outline"
+          data-selection-target-id={id}
+          data-locked={effectivelyLocked ? 'true' : undefined}
+          pointerEvents="none"
+        >
+          <polygon
+            points={corners.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+            fill="none"
+            stroke={strokeColor}
+            strokeWidth={strokeWidth}
+            strokeDasharray={dashPattern}
+            opacity={0.9}
+          />
+          {corners.map((pt, idx) => (
+            <rect
+              key={idx}
+              x={pt.x - cornerSize / 2}
+              y={pt.y - cornerSize / 2}
+              width={cornerSize}
+              height={cornerSize}
+              fill={strokeColor}
+              opacity={0.9}
+            />
+          ))}
+        </g>,
+      )
+    }
+
+    if (renderedOutlines.length === 0) {
+      return null
+    }
+
+    return (
+      <g data-role="multi-selection-overlays" pointerEvents="none">
+        {renderedOutlines}
+      </g>
+    )
+  }
+
   const rootObjects = childrenByParent.get(null) ?? []
 
   return (
@@ -702,6 +820,7 @@ export function AnimationSvgRenderer({
         </g>
       )}
 
+      {renderMultiSelectionOverlays()}
       {renderSelectionBox()}
     </svg>
   )

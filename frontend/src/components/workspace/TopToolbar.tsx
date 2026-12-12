@@ -79,6 +79,7 @@ export function TopToolbar() {
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault()
         dispatch({ type: 'SET_ACTIVE_MENU', menu: null })
       }
     }

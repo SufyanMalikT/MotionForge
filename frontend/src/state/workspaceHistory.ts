@@ -58,6 +58,7 @@ const HISTORY_TRACKED_ACTION_TYPES = new Set<WorkspaceAction['type']>([
   'UPDATE_LAYER_GEOMETRY',
   'EDIT_ANIMATABLE_PROPERTY',
   'EDIT_ANIMATABLE_PROPERTIES',
+  'NUDGE_LAYERS',
   'UPSERT_KEYFRAME',
   'UPDATE_KEYFRAME',
   'DELETE_KEYFRAME',
@@ -208,6 +209,7 @@ function areLayerArraysEqual(a: LayerItem[] | undefined, b: LayerItem[] | undefi
       la.transform.scaleX !== lb.transform.scaleX ||
       la.transform.scaleY !== lb.transform.scaleY ||
       la.transform.rotation !== lb.transform.rotation ||
+      (la.transform.skewX ?? 0) !== (lb.transform.skewX ?? 0) ||
       la.transform.opacity !== lb.transform.opacity ||
       la.appearance.fillColor !== lb.appearance.fillColor ||
       la.appearance.strokeColor !== lb.appearance.strokeColor ||
@@ -385,6 +387,7 @@ function restoreSnapshotIntoPresent(
     currentTime: clampedTime,
     currentFrame: clampedFrame,
     isPlaying: sceneChanged ? false : currentPresent.isPlaying,
+    ...(currentPresent.transformNotice ? { transformNotice: null } : {}),
   }
 }
 

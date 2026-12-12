@@ -27,6 +27,7 @@ export const NUMERIC_ANIMATABLE_PROPERTIES = [
   'scale.x',
   'scale.y',
   'rotation',
+  'skewX',
   'opacity',
   'strokeWidth',
   'fontSize',
@@ -83,6 +84,7 @@ export interface AnimationObjectInitialProperties {
   position: AnimationVector2
   scale: AnimationVector2
   rotation: number
+  skewX?: number
   opacity: number
   fill: string
   stroke: string
@@ -137,6 +139,7 @@ export interface EvaluatedObjectProperties {
   position: AnimationVector2
   scale: AnimationVector2
   rotation: number
+  skewX?: number
   opacity: number
   fill: string
   stroke: string

@@ -36,13 +36,15 @@ import type {
   TopMenuId,
   WorkspaceLayoutPreset,
   WorkspaceState,
+  WorkspaceTransformNotice,
 } from '../types/workspace'
 import {
   duplicateLayerInScene,
-  groupLayersInScene,
+  groupLayersInSceneWithOutcome,
+  nudgeLayersInScene,
   renameLayerInTree,
-  reorderLayerInScene,
-  ungroupLayerInScene,
+  reorderLayerInSceneWithOutcome,
+  ungroupLayerInSceneWithOutcome,
   type LayerDropPosition,
 } from './layerOperations'
 import {
@@ -98,6 +100,12 @@ export type WorkspaceAction =
       patch: Partial<AnimationGeometryProperties>
     }
   | {
+      type: 'NUDGE_LAYERS'
+      layerIds?: string[]
+      dx: number
+      dy: number
+    }
+  | {
       type: 'UPSERT_KEYFRAME'
       layerId: string
       property: AnimatableProperty
@@ -149,6 +157,7 @@ export type WorkspaceAction =
       }
     }
   | { type: 'SET_ACTIVE_MENU'; menu: TopMenuId | null }
+  | { type: 'DISMISS_TRANSFORM_NOTICE' }
 
 export function getActiveScene(state: WorkspaceState): SceneItem {
   return state.scenes.find((scene) => scene.id === state.activeSceneId) ?? state.scenes[0]
@@ -222,6 +231,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         currentTime: 0,
         currentFrame: 0,
         isPlaying: false,
+        ...(state.transformNotice ? { transformNotice: null } : {}),
       }
     }
 
@@ -421,7 +431,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     }
 
     case 'REORDER_LAYER': {
-      const nextLayers = reorderLayerInScene(
+      const { layers: nextLayers, outcome } = reorderLayerInSceneWithOutcome(
         activeScene,
         action.sourceLayerId,
         action.targetLayerId,
@@ -429,13 +439,42 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         state.currentTime,
       )
       if (!nextLayers) {
+        if (outcome.blockCode === 'singular-parent' || outcome.blockCode === 'locked-child') {
+          return {
+            ...state,
+            transformNotice: {
+              id: (state.transformNotice?.id ?? 0) + 1,
+              operation: 'reorder',
+              status: 'blocked',
+              reason: outcome.reason ?? 'Reorder blocked to preserve transform.',
+            },
+          }
+        }
         return state
       }
+      const nextNotice: WorkspaceTransformNotice | null =
+        outcome.status === 'sampled'
+          ? {
+              id: (state.transformNotice?.id ?? 0) + 1,
+              operation: 'reorder',
+              status: 'sampled',
+              reason:
+                outcome.reason ??
+                'Preserved animated parent transform using timeline keyframe sampling.',
+              maxVisualDeviationPx: outcome.maxVisualDeviationPx,
+              maxOpacityDeviation: outcome.maxOpacityDeviation,
+            }
+          : null
       return {
         ...state,
         scenes: state.scenes.map((scene) =>
           scene.id === activeScene.id ? { ...scene, layers: nextLayers } : scene,
         ),
+        ...(nextNotice !== null
+          ? { transformNotice: nextNotice }
+          : state.transformNotice
+            ? { transformNotice: null }
+            : {}),
       }
     }
 
@@ -447,15 +486,39 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
           : state.selectedLayerId
             ? [state.selectedLayerId]
             : [])
-      const result = groupLayersInScene(
+      const { result, outcome } = groupLayersInSceneWithOutcome(
         activeScene,
         candidateIds,
         state.currentTime,
         action.groupName,
       )
       if (!result) {
+        if (outcome.blockCode === 'singular-parent' || outcome.blockCode === 'locked-child') {
+          return {
+            ...state,
+            transformNotice: {
+              id: (state.transformNotice?.id ?? 0) + 1,
+              operation: 'group',
+              status: 'blocked',
+              reason: outcome.reason ?? 'Grouping blocked to preserve transform.',
+            },
+          }
+        }
         return state
       }
+      const nextNotice: WorkspaceTransformNotice | null =
+        outcome.status === 'sampled'
+          ? {
+              id: (state.transformNotice?.id ?? 0) + 1,
+              operation: 'group',
+              status: 'sampled',
+              reason:
+                outcome.reason ??
+                'Preserved animated parent transform using timeline keyframe sampling.',
+              maxVisualDeviationPx: outcome.maxVisualDeviationPx,
+              maxOpacityDeviation: outcome.maxOpacityDeviation,
+            }
+          : null
       return {
         ...state,
         scenes: state.scenes.map((scene) =>
@@ -465,14 +528,47 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         selectedLayerIds: [result.groupLayerId],
         selectedKeyframe: null,
         activeMenu: null,
+        ...(nextNotice !== null
+          ? { transformNotice: nextNotice }
+          : state.transformNotice
+            ? { transformNotice: null }
+            : {}),
       }
     }
 
     case 'UNGROUP_LAYER': {
-      const result = ungroupLayerInScene(activeScene, action.layerId, state.currentTime)
+      const { result, outcome } = ungroupLayerInSceneWithOutcome(
+        activeScene,
+        action.layerId,
+        state.currentTime,
+      )
       if (!result) {
+        if (outcome.blockCode === 'singular-parent' || outcome.blockCode === 'locked-child') {
+          return {
+            ...state,
+            transformNotice: {
+              id: (state.transformNotice?.id ?? 0) + 1,
+              operation: 'ungroup',
+              status: 'blocked',
+              reason: outcome.reason ?? 'Ungrouping blocked to preserve transform.',
+            },
+          }
+        }
         return state
       }
+      const nextNotice: WorkspaceTransformNotice | null =
+        outcome.status === 'sampled'
+          ? {
+              id: (state.transformNotice?.id ?? 0) + 1,
+              operation: 'ungroup',
+              status: 'sampled',
+              reason:
+                outcome.reason ??
+                'Preserved animated group transform using timeline keyframe sampling.',
+              maxVisualDeviationPx: outcome.maxVisualDeviationPx,
+              maxOpacityDeviation: outcome.maxOpacityDeviation,
+            }
+          : null
       return {
         ...state,
         scenes: state.scenes.map((scene) =>
@@ -482,6 +578,11 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         selectedLayerIds: result.promotedLayerIds,
         selectedKeyframe: null,
         activeMenu: null,
+        ...(nextNotice !== null
+          ? { transformNotice: nextNotice }
+          : state.transformNotice
+            ? { transformNotice: null }
+            : {}),
       }
     }
 
@@ -682,6 +783,32 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
             ...action.patch,
           },
         })),
+      }
+    }
+
+    case 'NUDGE_LAYERS': {
+      const candidateIds =
+        action.layerIds ??
+        (state.selectedLayerIds && state.selectedLayerIds.length > 0
+          ? state.selectedLayerIds
+          : state.selectedLayerId
+            ? [state.selectedLayerId]
+            : [])
+      const nextLayers = nudgeLayersInScene(
+        activeScene,
+        candidateIds,
+        action.dx,
+        action.dy,
+        state.currentTime,
+      )
+      if (nextLayers === activeScene.layers) {
+        return state
+      }
+      return {
+        ...state,
+        scenes: state.scenes.map((scene) =>
+          scene.id === activeScene.id ? { ...scene, layers: nextLayers } : scene,
+        ),
       }
     }
 
@@ -995,6 +1122,15 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return {
         ...state,
         activeMenu: action.menu,
+      }
+
+    case 'DISMISS_TRANSFORM_NOTICE':
+      if (!state.transformNotice) {
+        return state
+      }
+      return {
+        ...state,
+        transformNotice: null,
       }
 
     default:

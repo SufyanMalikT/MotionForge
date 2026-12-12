@@ -78,6 +78,7 @@ interface ActiveStageGesture {
   initialPosition: StagePoint
   initialScale: StagePoint
   initialRotation: number
+  initialSkewX: number
   initialGeometry?: AnimationGeometryProperties
   invLineLocalMatrix: AffineMatrix2D
   localBox: StageBox
@@ -215,42 +216,64 @@ export function StageViewport() {
     if (!layer) {
       return undefined
     }
+    const evaluatedObj = evaluatedObjectsById.get(layer.id)
+    const parentWorldMatrix = evaluatedObj
+      ? getParentWorldMatrix(evaluatedObj, evaluatedObjectsById)
+      : IDENTITY_MATRIX_2D
+    const isParentSingular = invertMatrix2D(parentWorldMatrix) === null
+    const isObjectScaleDegenerate = evaluatedObj
+      ? Math.abs(evaluatedObj.properties.scale.x) <= 1e-3 ||
+        Math.abs(evaluatedObj.properties.scale.y) <= 1e-3
+      : false
+
     const animObj = workspaceLayerToAnimationObject(layer, activeScene)
     const effectivelyLocked = isLayerEffectivelyLocked(activeScene.layers, layer.id)
     return {
-      canMoveX: isPropertyEditableAtTime(
-        animObj,
-        'position.x',
-        state.currentTime,
-        effectivelyLocked,
-      ),
-      canMoveY: isPropertyEditableAtTime(
-        animObj,
-        'position.y',
-        state.currentTime,
-        effectivelyLocked,
-      ),
-      canScaleX: isPropertyEditableAtTime(
-        animObj,
-        'scale.x',
-        state.currentTime,
-        effectivelyLocked,
-      ),
-      canScaleY: isPropertyEditableAtTime(
-        animObj,
-        'scale.y',
-        state.currentTime,
-        effectivelyLocked,
-      ),
-      canRotate: isPropertyEditableAtTime(
-        animObj,
-        'rotation',
-        state.currentTime,
-        effectivelyLocked,
-      ),
-      canEditGeometry: !effectivelyLocked,
+      canMoveX:
+        !isParentSingular &&
+        isPropertyEditableAtTime(
+          animObj,
+          'position.x',
+          state.currentTime,
+          effectivelyLocked,
+        ),
+      canMoveY:
+        !isParentSingular &&
+        isPropertyEditableAtTime(
+          animObj,
+          'position.y',
+          state.currentTime,
+          effectivelyLocked,
+        ),
+      canScaleX:
+        !isParentSingular &&
+        !isObjectScaleDegenerate &&
+        isPropertyEditableAtTime(
+          animObj,
+          'scale.x',
+          state.currentTime,
+          effectivelyLocked,
+        ),
+      canScaleY:
+        !isParentSingular &&
+        !isObjectScaleDegenerate &&
+        isPropertyEditableAtTime(
+          animObj,
+          'scale.y',
+          state.currentTime,
+          effectivelyLocked,
+        ),
+      canRotate:
+        !isParentSingular &&
+        isPropertyEditableAtTime(
+          animObj,
+          'rotation',
+          state.currentTime,
+          effectivelyLocked,
+        ),
+      canEditGeometry: !effectivelyLocked && !isParentSingular && !isObjectScaleDegenerate,
     }
-  }, [activeScene, state.selectedLayerId, state.currentTime])
+  }, [activeScene, evaluatedObjectsById, state.selectedLayerId, state.currentTime])
 
   const releasePointerCaptureSafe = useCallback((pointerId: number) => {
     const svg = svgRef.current
@@ -328,11 +351,11 @@ export function StageViewport() {
       cancelGesture(event.pointerId)
     }
 
-    window.addEventListener('keydown', handleWindowKeyDown)
+    window.addEventListener('keydown', handleWindowKeyDown, true)
     window.addEventListener('pointerup', handleWindowPointerUp)
     window.addEventListener('pointercancel', handleWindowPointerCancel)
     return () => {
-      window.removeEventListener('keydown', handleWindowKeyDown)
+      window.removeEventListener('keydown', handleWindowKeyDown, true)
       window.removeEventListener('pointerup', handleWindowPointerUp)
       window.removeEventListener('pointercancel', handleWindowPointerCancel)
       if (activeGestureRef.current) {
@@ -415,10 +438,24 @@ export function StageViewport() {
 
       const startComp = getCompositionPointFromEvent(clientX, clientY)
       const parentWorldMatrix = getParentWorldMatrix(evaluatedObj, evaluatedObjectsById)
-      const invParentWorldMatrix = invertMatrix2D(parentWorldMatrix) ?? IDENTITY_MATRIX_2D
-      const startPointerParent = applyMatrixToPoint(invParentWorldMatrix, startComp)
+      const invParentWorldMatrix = invertMatrix2D(parentWorldMatrix)
+      if (!invParentWorldMatrix) {
+        return null
+      }
+
       const lineLocalMatrix = createObjectLocalMatrix(evaluatedObj)
-      const invLineLocalMatrix = invertMatrix2D(lineLocalMatrix) ?? IDENTITY_MATRIX_2D
+      const invLineLocalMatrix = invertMatrix2D(lineLocalMatrix)
+      const hasDegenerateObjectScale =
+        Math.abs(evaluatedObj.properties.scale.x) <= 1e-3 ||
+        Math.abs(evaluatedObj.properties.scale.y) <= 1e-3
+      if (
+        (mode === 'resize' || mode === 'line-endpoint') &&
+        (hasDegenerateObjectScale || (mode === 'line-endpoint' && !invLineLocalMatrix))
+      ) {
+        return null
+      }
+
+      const startPointerParent = applyMatrixToPoint(invParentWorldMatrix, startComp)
       const localBox = computeObjectLocalBounds(evaluatedObj, evaluatedChildrenByParent)
 
       gestureSeqRef.current += 1
@@ -435,10 +472,11 @@ export function StageViewport() {
         initialPosition: { ...evaluatedObj.properties.position },
         initialScale: { ...evaluatedObj.properties.scale },
         initialRotation: evaluatedObj.properties.rotation,
+        initialSkewX: evaluatedObj.properties.skewX ?? 0,
         initialGeometry: evaluatedObj.properties.geometry
           ? { ...evaluatedObj.properties.geometry }
           : undefined,
-        invLineLocalMatrix,
+        invLineLocalMatrix: invLineLocalMatrix ?? IDENTITY_MATRIX_2D,
         localBox,
         canEditPosX,
         canEditPosY,
@@ -705,6 +743,7 @@ export function StageViewport() {
           initialPosition: gesture.initialPosition,
           initialScale: gesture.initialScale,
           rotationDeg: gesture.initialRotation,
+          skewXDeg: gesture.initialSkewX,
           pointerParent,
           proportionalModifier: event.shiftKey,
           canEditScaleX: gesture.canEditScaleX,
@@ -844,6 +883,33 @@ export function StageViewport() {
         </div>
       </div>
 
+      {state.transformNotice && (
+        <div
+          className={`stage-transform-notice is-${state.transformNotice.status}`}
+          data-role="transform-notice"
+          data-status={state.transformNotice.status}
+          data-operation={state.transformNotice.operation}
+          role="status"
+        >
+          <span className="stage-transform-notice-text">
+            {state.transformNotice.reason}
+            {state.transformNotice.status === 'sampled' &&
+            typeof state.transformNotice.maxVisualDeviationPx === 'number'
+              ? ` (max Δ ${state.transformNotice.maxVisualDeviationPx.toFixed(2)}px)`
+              : ''}
+          </span>
+          <button
+            type="button"
+            className="tiny-icon-btn stage-transform-notice-close"
+            aria-label="Dismiss transform notice"
+            title="Dismiss notice"
+            onClick={() => dispatch({ type: 'DISMISS_TRANSFORM_NOTICE' })}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       <div
         className="viewport-canvas-host"
         ref={canvasHostRef}
@@ -865,6 +931,7 @@ export function StageViewport() {
             height={activeScene.height}
             background={activeScene.background ?? '#0f131b'}
             selectedObjectId={state.selectedLayerId}
+            selectedObjectIds={selectedLayerIds}
             nonSelectableObjectIds={backdropObjectIds}
             effectiveScale={effectiveScale}
             showGrid={state.showGrid}
